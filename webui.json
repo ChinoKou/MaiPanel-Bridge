@@ -1,0 +1,166 @@
+{
+  "schema_version": 2,
+  "required_capabilities": [
+    "custom_pages",
+    "structured_arguments"
+  ],
+  "workspace_title": "MaiPanel 远程隧道桥",
+  "pages": [
+    {
+      "id": "panel",
+      "mode": "custom",
+      "title": "MaiPanel 远程隧道桥",
+      "description": "管理 EasyTier 加密隧道状态、节点目录、配置设置、一次性扫码配对与已授权手机设备。",
+      "placement": "sidebar",
+      "icon": "settings",
+      "entry": "assets/webui.html",
+      "layout": "document",
+      "queries": {
+        "overview": {
+          "api": "bridge_overview",
+          "version": "1"
+        },
+        "nodes": {
+          "api": "bridge_nodes_list",
+          "version": "1",
+          "parameters": {
+            "only_online": { "type": "boolean" }
+          }
+        },
+        "logs": {
+          "api": "bridge_logs",
+          "version": "1",
+          "parameters": {
+            "level": { "type": "string", "choices": ["ALL", "INFO", "WARN", "ERROR"] }
+          }
+        }
+      },
+      "actions": {
+        "start": {
+          "api": "bridge_start",
+          "version": "1"
+        },
+        "stop": {
+          "api": "bridge_stop",
+          "version": "1"
+        },
+        "restart": {
+          "api": "bridge_restart",
+          "version": "1"
+        },
+        "generate_pairing": {
+          "api": "bridge_generate_pairing",
+          "version": "1"
+        },
+        "cancel_pairing": {
+          "api": "bridge_cancel_pairing",
+          "version": "1"
+        },
+        "refresh_nodes": {
+          "api": "bridge_refresh_nodes",
+          "version": "1"
+        },
+        "save_peers": {
+          "api": "bridge_save_peers",
+          "version": "1",
+          "parameters": {
+            "selected_peers": {
+              "type": "array",
+              "required": true,
+              "max_items": 16,
+              "items": { "type": "string", "max_length": 255 }
+            },
+            "custom_peers": {
+              "type": "array",
+              "max_items": 16,
+              "items": { "type": "string", "max_length": 255 }
+            }
+          }
+        },
+        "save_settings": {
+          "api": "bridge_save_settings",
+          "version": "1",
+          "parameters": {
+            "overlay_ipv4": { "type": "string", "max_length": 64 },
+            "proxy_port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+            "sni_host": { "type": "string", "max_length": 255 },
+            "upstream_url": { "type": "string", "max_length": 512 },
+            "custom_mirror_url": { "type": "string", "max_length": 512 },
+            "log_level": { "type": "string", "choices": ["ALL", "INFO", "WARN", "ERROR"] },
+            "nodes_poll_enabled": { "type": "boolean" },
+            "nodes_poll_interval_minutes": { "type": "integer", "minimum": 5, "maximum": 1440 },
+            "nodes_api_url": { "type": "string", "max_length": 512 },
+            "tunnel_flags": {
+              "type": "object",
+              "properties": {
+                "default_protocol": { "type": "string", "choices": ["tcp", "udp", "wg", "ws", "wss"] },
+                "mtu": { "type": "integer", "minimum": 576, "maximum": 65535 },
+                "latency_first": { "type": "boolean" },
+                "enable_ipv6": { "type": "boolean" },
+                "multi_thread": { "type": "boolean" },
+                "enable_kcp_proxy": { "type": "boolean" },
+                "enable_quic_proxy": { "type": "boolean" },
+                "enable_udp_fec": { "type": "boolean" },
+                "enable_udp_fec_kcp": { "type": "boolean" },
+                "enable_udp_fec_quic": { "type": "boolean" },
+                "data_compress_algo": { "type": "string", "choices": ["None", "Zstd", "Lzo"] },
+                "encryption_algorithm": { "type": "string", "choices": ["aes-gcm", "aes-256-gcm", "chacha20"] },
+                "disable_p2p": { "type": "boolean" },
+                "disable_udp_hole_punching": { "type": "boolean" },
+                "disable_tcp_hole_punching": { "type": "boolean" },
+                "disable_sym_hole_punching": { "type": "boolean" }
+              }
+            }
+          }
+        },
+        "set_device_authorized": {
+          "api": "bridge_set_device_authorized",
+          "version": "1",
+          "parameters": {
+            "device_id": { "type": "string", "required": true, "max_length": 64 },
+            "authorized": { "type": "boolean", "required": true }
+          }
+        },
+        "rename_device": {
+          "api": "bridge_rename_device",
+          "version": "1",
+          "parameters": {
+            "device_id": { "type": "string", "required": true, "max_length": 64 },
+            "device_name": { "type": "string", "required": true, "max_length": 64 }
+          }
+        },
+        "remove_devices": {
+          "api": "bridge_remove_devices",
+          "version": "1",
+          "confirmation": "确认永久删除选中的设备记录？删除后这些设备需要重新扫码并登录验证。",
+          "parameters": {
+            "device_ids": {
+              "type": "array",
+              "required": true,
+              "max_items": 100,
+              "items": { "type": "string", "max_length": 64 }
+            }
+          }
+        },
+        "download_core": {
+          "api": "bridge_download_core",
+          "version": "1",
+          "parameters": {
+            "custom_mirror_url": { "type": "string", "max_length": 512 }
+          }
+        },
+        "import_core": {
+          "api": "bridge_import_core",
+          "version": "1",
+          "parameters": {
+            "local_path": { "type": "string", "required": true, "max_length": 1024 }
+          }
+        },
+        "clear_logs": {
+          "api": "bridge_clear_logs",
+          "version": "1"
+        }
+      }
+    }
+  ]
+}

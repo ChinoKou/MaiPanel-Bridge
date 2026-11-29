@@ -1,0 +1,61 @@
+{
+  "manifest_version": 2,
+  "id": "chinokou.maipanel-bridge",
+  "version": "0.0.1",
+  "name": "MaiPanel 远程隧道桥",
+  "description": "基于 EasyTier 加密对等隧道与独立反代网关，让 MaiPanel 客户端免公网暴露端口即可安全远程连接本机 MaiBot WebUI。",
+  "author": {
+    "name": "ChinoKou",
+    "url": "https://github.com/ChinoKou"
+  },
+  "license": "GPL-v3.0-or-later",
+  "urls": {
+    "repository": "https://github.com/ChinoKou/MaiPanel-Bridge",
+    "homepage": "https://github.com/ChinoKou/MaiPanel-Bridge",
+    "documentation": "https://github.com/ChinoKou/MaiPanel-Bridge",
+    "issues": "https://github.com/ChinoKou/MaiPanel-Bridge/issues"
+  },
+  "host_application": {
+    "min_version": "1.3.0",
+    "max_version": "1.4.99"
+  },
+  "sdk": {
+    "min_version": "2.20.0",
+    "max_version": "2.99.99"
+  },
+  "dependencies": [
+    {
+      "type": "python_package",
+      "name": "aiohttp",
+      "version_spec": ">=3.14.3"
+    },
+    {
+      "type": "python_package",
+      "name": "cryptography",
+      "version_spec": ">=50.0.0"
+    },
+    {
+      "type": "python_package",
+      "name": "pydantic",
+      "version_spec": ">=2.11.7"
+    }
+  ],
+  "display": {
+    "icon": {
+      "type": "local",
+      "value": "assets/icon.svg",
+      "background": "#EFE8D6"
+    }
+  },
+  "capabilities": [
+    "config.get"
+  ],
+  "i18n": {
+    "default_locale": "zh-CN",
+    "locales_path": "locales",
+    "supported_locales": [
+      "zh-CN"
+    ]
+  },
+  "plugin_type": "integration"
+}

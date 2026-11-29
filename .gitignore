@@ -1,0 +1,18 @@
+# Runtime plugin configuration
+/config.toml
+config_back/
+__pycache__/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Harness
+.claude/commands/
+.claude/launch.json
+.claude/settings.json
+.omc/
+.reasonix/
+.zcode/

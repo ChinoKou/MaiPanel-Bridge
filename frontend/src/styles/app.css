@@ -1,0 +1,245 @@
+@import "tailwindcss";
+
+:root {
+  --mpb-bg: var(--maibot-background, #f6f3eb);
+  --mpb-card: var(--maibot-surface, #fffdf8);
+  --mpb-card-soft: var(--maibot-soft, #f3efe4);
+  --mpb-fg: var(--maibot-foreground, #1c221d);
+  --mpb-muted: var(--maibot-muted, #626d66);
+  --mpb-border: var(--maibot-border, #ddd6c6);
+  --mpb-border-strong: color-mix(in srgb, var(--mpb-border) 56%, var(--mpb-fg) 44%);
+  --mpb-surface: var(--maibot-soft, #ede8db);
+  --mpb-primary: var(--maibot-primary, #1f7a5a);
+  --mpb-primary-fg: var(--maibot-primary-foreground, #ffffff);
+  --mpb-primary-soft: color-mix(in srgb, var(--mpb-primary) 10%, transparent);
+  --mpb-primary-border: color-mix(in srgb, var(--mpb-primary) 34%, transparent);
+  --mpb-ok: #1d8a5b;
+  --mpb-ok-soft: color-mix(in srgb, var(--mpb-ok) 11%, transparent);
+  --mpb-ok-border: color-mix(in srgb, var(--mpb-ok) 32%, transparent);
+  --mpb-info: #2563c9;
+  --mpb-info-soft: color-mix(in srgb, var(--mpb-info) 11%, transparent);
+  --mpb-info-border: color-mix(in srgb, var(--mpb-info) 30%, transparent);
+  --mpb-amber: #b87314;
+  --mpb-amber-soft: color-mix(in srgb, var(--mpb-amber) 12%, transparent);
+  --mpb-amber-border: color-mix(in srgb, var(--mpb-amber) 32%, transparent);
+  --mpb-danger: var(--maibot-danger, #c9473a);
+  --mpb-danger-soft: color-mix(in srgb, var(--mpb-danger) 11%, transparent);
+  --mpb-danger-border: color-mix(in srgb, var(--mpb-danger) 32%, transparent);
+  --mpb-proto-tcp: #c85d17;
+  --mpb-proto-udp: #15803d;
+  --mpb-proto-wss: #7c3aed;
+  --mpb-proto-https: #1d4ed8;
+  --mpb-proto-ws: #0e7490;
+  --mpb-proto-txt: #a16207;
+  --mpb-proto-wg: #be185d;
+  --mpb-term-bg: #141916;
+  --mpb-term-fg: #dce5df;
+  --mpb-term-border: #26312a;
+  --mpb-radius: var(--maibot-radius, 12px);
+  --mpb-shadow: 0 1px 2px rgba(24, 28, 25, 0.04), 0 6px 18px -12px rgba(24, 28, 25, 0.12);
+}
+
+html.dark {
+  --mpb-bg: var(--maibot-background, #131614);
+  --mpb-card: var(--maibot-surface, #1a1f1c);
+  --mpb-card-soft: var(--maibot-soft, #212724);
+  --mpb-fg: var(--maibot-foreground, #eef2ee);
+  --mpb-muted: var(--maibot-muted, #95a298);
+  --mpb-border: var(--maibot-border, #2d3630);
+  --mpb-border-strong: color-mix(in srgb, var(--mpb-border) 50%, var(--mpb-fg) 50%);
+  --mpb-surface: var(--maibot-soft, #232a26);
+  --mpb-primary: var(--maibot-primary, #38b580);
+  --mpb-primary-fg: var(--maibot-primary-foreground, #ffffff);
+  --mpb-ok: #38c284;
+  --mpb-info: #60a5fa;
+  --mpb-amber: #e2a43c;
+  --mpb-danger: var(--maibot-danger, #e46357);
+  --mpb-proto-tcp: #f59e4c;
+  --mpb-proto-udp: #4ade80;
+  --mpb-proto-wss: #a78bfa;
+  --mpb-proto-https: #60a5fa;
+  --mpb-proto-ws: #22d3ee;
+  --mpb-proto-txt: #facc15;
+  --mpb-proto-wg: #f472b6;
+  --mpb-term-bg: #0e1210;
+  --mpb-term-fg: #d5e0d8;
+  --mpb-term-border: #232d27;
+  --mpb-shadow: 0 1px 4px rgba(0, 0, 0, 0.28), 0 12px 26px -14px rgba(0, 0, 0, 0.45);
+}
+
+body {
+  margin: 0;
+  padding: 12px 16px 28px;
+  font-family: var(
+    --maibot-font-body,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    "PingFang SC",
+    "Microsoft YaHei",
+    sans-serif
+  );
+  color: var(--mpb-fg);
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mpb-card-surface {
+  background: var(--mpb-card);
+  border-color: var(--mpb-border);
+  border-radius: var(--mpb-radius);
+  box-shadow: var(--mpb-shadow);
+}
+
+@keyframes mpb-spin-slow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mpb-orbit-cw {
+  animation: mpb-spin-slow 18s linear infinite;
+}
+
+.mpb-orbit-ccw {
+  animation: mpb-spin-slow 12s linear infinite reverse;
+}
+
+@keyframes mpb-stream-dash {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.mpb-stream-line {
+  stroke-dasharray: 6 12;
+  animation: mpb-stream-dash 1.35s linear infinite;
+}
+
+.mpb-stream-line-slow {
+  stroke-dasharray: 4 10;
+  animation: mpb-stream-dash 2.2s linear infinite;
+}
+
+@keyframes mpb-radar-wave {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.55;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.mpb-radar-ring {
+  animation: mpb-radar-wave 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes mpb-scan-beam {
+  0% {
+    transform: translateY(-28px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(186px);
+    opacity: 0;
+  }
+}
+
+.mpb-qr-laser {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    color-mix(in srgb, var(--mpb-primary) 18%, transparent) 82%,
+    color-mix(in srgb, var(--mpb-primary) 82%, transparent) 100%
+  );
+  border-bottom: 2px solid var(--mpb-primary);
+  animation: mpb-scan-beam 2.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+@keyframes mpb-shimmer {
+  0% {
+    background-position: 0% 0%;
+  }
+  100% {
+    background-position: 200% 0%;
+  }
+}
+
+.mpb-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    var(--mpb-primary),
+    color-mix(in srgb, var(--mpb-primary) 62%, #ffffff),
+    var(--mpb-primary)
+  );
+  background-size: 200% 100%;
+  animation: mpb-shimmer 1.8s linear infinite;
+}
+
+@keyframes mpb-packet-right {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(260%);
+    opacity: 0;
+  }
+}
+
+@keyframes mpb-packet-left {
+  0% {
+    transform: translateX(260%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+}
+
+.mpb-packet-fwd {
+  animation: mpb-packet-right 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.mpb-packet-rev {
+  animation: mpb-packet-left 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-delay: 0.45s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mpb-orbit-cw,
+  .mpb-orbit-ccw,
+  .mpb-stream-line,
+  .mpb-stream-line-slow,
+  .mpb-radar-ring,
+  .mpb-qr-laser,
+  .mpb-shimmer-bar,
+  .mpb-packet-fwd,
+  .mpb-packet-rev {
+    animation: none !important;
+  }
+}

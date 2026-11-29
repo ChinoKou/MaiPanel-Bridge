@@ -1,0 +1,61 @@
+[project]
+name = "maipanel-bridge"
+version = "0.0.1"
+description = ""
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp>=3.14.3",
+    "cryptography>=50.0.0",
+    "maibot-plugin-sdk>=2.20.0",
+    "pydantic>=2.11.7",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+    "ty>=0.0.112",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+package = false
+
+[[tool.uv.index]]
+name = "aliyun"
+url = "https://mirrors.aliyun.com/pypi/simple"
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".."]
+addopts = ["--strict-config", "--strict-markers"]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "UP", "I"]
+ignore = ["E501", "BLE001"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.ty.environment]
+python-version = "3.12"
+extra-paths = [".."]
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+
+[tool.ty.src]
+include = ["main.py", "core", "codec", "storage", "security", "tunnel", "gateway", "tests"]
+exclude = ["build"]

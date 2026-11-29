@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "*"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend Quality Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: Format check
+        working-directory: frontend
+        run: bun run format:check
+
+      - name: Lint
+        working-directory: frontend
+        run: bun run lint
+
+      - name: Type check
+        working-directory: frontend
+        run: bun run typecheck
+
+      - name: Build single-file fragment
+        working-directory: frontend
+        run: bun run build
+
+      - name: Upload built HTML fragment
+        uses: actions/upload-artifact@v7
+        with:
+          name: webui-fragment
+          path: frontend/dist/index.html
+          retention-days: 3
+
+  plugin:
+    name: Plugin Quality Gate
+    needs: frontend
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download built HTML fragment
+        uses: actions/download-artifact@v8
+        with:
+          name: webui-fragment
+          path: assets_built
+
+      - name: Sync built fragment for convention tests
+        run: cp assets_built/index.html assets/webui.html
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Sync Python environment
+        working-directory: plugin
+        run: uv sync --frozen
+
+      - name: Ruff check
+        working-directory: plugin
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        working-directory: plugin
+        run: uv run ruff format --check .
+
+      - name: Type check (ty)
+        working-directory: plugin
+        run: uv run ty check
+
+      - name: Pytest
+        working-directory: plugin
+        run: uv run pytest -q
+
+  update-webui-artifact:
+    name: Update assets/webui.html
+    needs: [frontend, plugin]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+
+      - name: Download built HTML fragment
+        uses: actions/download-artifact@v8
+        with:
+          name: webui-fragment
+          path: assets_built
+
+      - name: Copy built HTML fragment to assets/webui.html
+        run: cp assets_built/index.html assets/webui.html
+
+      - name: Commit and push updated assets/webui.html
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          commit_message: "chore(assets): 更新 WebUI 构建产物"
+          file_pattern: "assets/webui.html"
+          disable_globbing: true
