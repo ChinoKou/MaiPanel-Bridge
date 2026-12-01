@@ -25,7 +25,7 @@ from .core.schemas import (
     SettingsSavedDict,
     StatusTone,
 )
-from .gateway.proxy_server import BridgeProxyServer
+from .gateway.proxy_server import BridgeProxyServer, probe_upstream_identity
 from .gateway.upstream import UpstreamTarget, resolve_webui_upstream
 from .security.store import BridgeCryptoStore
 from .storage.store import BridgeStateStore
@@ -45,7 +45,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
 
     def __init__(self) -> None:
         super().__init__()
-        self._log_ring = RedactedLogRing(maxlen=200)
+        self._log_ring = RedactedLogRing(maxlen=500)
         self._state_store: BridgeStateStore | None = None
         self._crypto_store: BridgeCryptoStore | None = None
         self._binary_manager: EasyTierBinaryManager | None = None
@@ -76,7 +76,11 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
             data_dir, runtime_dir = self._resolve_runtime_paths()
             self._state_store = BridgeStateStore(data_dir / "maipanel_bridge.sqlite3")
             self._crypto_store = BridgeCryptoStore(data_dir, self._state_store)
-            self._binary_manager = EasyTierBinaryManager(runtime_dir, log_cb=self._log_ring.add)
+            self._binary_manager = EasyTierBinaryManager(
+                runtime_dir,
+                log_cb=self._log_ring.add,
+                state_store=self._state_store,
+            )
             self._tunnel = EasyTierTunnelProcess(runtime_dir, self._log_ring)
             self._proxy = BridgeProxyServer(
                 crypto_store=self._crypto_store,
@@ -84,6 +88,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
                 upstream_resolver=lambda: self._cached_upstream,
                 server_name_provider=lambda: self._cached_bot_name,
                 runtime_profile_provider=self._runtime_profile_snapshot,
+                session_ttl_hours_provider=lambda: self._settings.session_ttl_hours,
             )
         assert self._crypto_store is not None
         assert self._state_store is not None
@@ -170,11 +175,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
         assert self._proxy is not None
 
         async with self._lifecycle_lock:
-            missing = self._binary_manager.missing_runtime_files()
-            if missing:
-                raise ValueError(
-                    f"EasyTier v2.7.1 核心程序或运行库缺失（{', '.join(missing)}），请先在「核心程序与日志」页面下载或导入官方压缩包"
-                )
+            await self._binary_manager.verify_installed_integrity()
             peers = self._effective_peers()
             if not peers:
                 raise ValueError("尚未配置任何可用节点，请先前往「节点管理」选择公共节点或添加自定义节点")
@@ -295,7 +296,10 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
             if pairing is not None
             else None
         )
-        telemetry = await self._tunnel.collect_telemetry(self._binary_manager.cli_path)
+        telemetry = await self._tunnel.collect_telemetry(
+            self._binary_manager.cli_path,
+            cli_verifier=self._binary_manager.verify_cli_integrity,
+        )
         cached_nodes = self._node_directory.get_cached_nodes(only_online=False)
         return {
             "state": self._service_state_label(),
@@ -470,6 +474,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
         nodes_poll_enabled: bool | None = None,
         nodes_poll_interval_minutes: int | None = None,
         nodes_api_url: str | None = None,
+        session_ttl_hours: int | None = None,
         tunnel_flags: dict[str, object] | None = None,
     ) -> SettingsSavedDict | ApiErrorDict:
         async def _execute() -> SettingsSavedDict:
@@ -486,6 +491,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
                 "nodes_poll_enabled": nodes_poll_enabled,
                 "nodes_poll_interval_minutes": nodes_poll_interval_minutes,
                 "nodes_api_url": nodes_api_url,
+                "session_ttl_hours": session_ttl_hours,
             }
             for key, value in updates.items():
                 if value is not None:
@@ -497,7 +503,10 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
 
             validated = BridgeSettings.model_validate(merged)
             if validated.upstream_url:
-                resolve_webui_upstream(None, None, upstream_override=validated.upstream_url)
+                resolved = resolve_webui_upstream(None, None, upstream_override=validated.upstream_url)
+                identity_ok, identity_err = await probe_upstream_identity(resolved.base_url)
+                if not identity_ok:
+                    raise ValueError(f"自定义上游身份核验未通过：{identity_err}")
             self._settings = await self._state_store.save_settings(validated)
             self._node_directory.update_poll_config(
                 poll_enabled=self._settings.nodes_poll_enabled,
@@ -523,9 +532,34 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
             cleaned_id = device_id.strip()
             if not await self._crypto_store.set_device_authorized(cleaned_id, authorized):
                 raise ValueError("设备不存在")
+            if not authorized and self._proxy is not None:
+                await self._proxy.disconnect_devices([cleaned_id], code=4001, reason="device_revoked")
             action_text = "开启" if authorized else "关闭"
             self._log_ring.add("INFO", f"已{action_text}设备隧道授权：{cleaned_id}")
             return {"device_id": cleaned_id, "authorized": authorized}
+
+        return await self._run_api_guarded(_execute)
+
+    @API("bridge_reset_device_session", description="递增指定设备的会话版本号并立即断开其在线连接", version="1")
+    async def api_bridge_reset_device_session(self, device_id: str) -> dict[str, int | str] | ApiErrorDict:
+        async def _execute() -> dict[str, int | str]:
+            await self._ensure_initialized()
+            assert self._crypto_store is not None
+            cleaned_id = device_id.strip()
+            new_version = await self._crypto_store.bump_device_session_version(cleaned_id)
+            if new_version is None:
+                raise ValueError("设备不存在")
+            disconnected = 0
+            if self._proxy is not None:
+                disconnected = await self._proxy.disconnect_devices([cleaned_id], code=4001, reason="session_reset")
+            self._log_ring.add(
+                "INFO", f"已重置设备会话（v{new_version}，断开 {disconnected} 条在线连接）：{cleaned_id}"
+            )
+            return {
+                "device_id": cleaned_id,
+                "session_version": new_version,
+                "disconnected": disconnected,
+            }
 
         return await self._run_api_guarded(_execute)
 
@@ -548,6 +582,8 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
         assert self._crypto_store is not None
         deleted = await self._crypto_store.remove_devices(device_ids)
         if deleted > 0:
+            if self._proxy is not None:
+                await self._proxy.disconnect_devices(device_ids, code=4001, reason="device_removed")
             self._log_ring.add("INFO", f"已删除 {deleted} 台设备记录")
         return {"removed": deleted}
 
@@ -561,19 +597,19 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
 
         return await self._run_api_guarded(_execute)
 
-    @API("bridge_import_core", description="从宿主机本地文件或压缩包路径导入 EasyTier 核心与 CLI", version="1")
+    @API("bridge_import_core", description="从宿主机本地官方压缩包路径导入 EasyTier 核心与 CLI", version="1")
     async def api_bridge_import_core(self, local_path: str) -> BinaryStatusDict | ApiErrorDict:
         async def _execute() -> BinaryStatusDict:
             await self._ensure_initialized()
             assert self._binary_manager is not None
-            return await asyncio.to_thread(self._binary_manager.import_local_path, local_path)
+            return await self._binary_manager.import_local_path(local_path)
 
         return await self._run_api_guarded(_execute)
 
     @API("bridge_logs", description="按级别读取脱敏后的隧道与网关运行日志", version="1")
     async def api_bridge_logs(self, level: str = "ALL") -> dict[str, list[LogEntryDict]]:
         await self._ensure_initialized()
-        return {"entries": self._log_ring.query(level=level, limit=120)}
+        return {"entries": self._log_ring.query(level=level, limit=500)}
 
     @API("bridge_clear_logs", description="清空运行日志缓冲", version="1")
     async def api_bridge_clear_logs(self) -> dict[str, bool]:

@@ -4,11 +4,18 @@ import base64
 import time
 from pathlib import Path
 
-from ..core.config import DEFAULT_OVERLAY_HOST, DEFAULT_REMOTE_PORT, DEFAULT_SNI_HOST, TunnelFlags
+from ..core.config import (
+    DEFAULT_OVERLAY_HOST,
+    DEFAULT_REMOTE_PORT,
+    DEFAULT_SESSION_TTL_HOURS,
+    DEFAULT_SNI_HOST,
+    TunnelFlags,
+)
 from ..core.schemas import DeviceSummaryDict, PairedDeviceEventDict
 from ..storage.models import AuthorizedDeviceRecord
 from ..storage.store import BridgeStateStore
 from .pairing import ActivePairingSession, PairingSessionManager
+from .session_cipher import SessionCipher, SessionCipherError, UnsealedSession
 from .tls import (
     device_public_key_short_fp,
     format_short_fingerprint,
@@ -41,6 +48,7 @@ class BridgeCryptoStore:
         self._cert_overlay_host = ""
         self._cert_sni_host = ""
         self._cert_fp_bytes = b""
+        self._session_cipher: SessionCipher | None = None
         self._devices: dict[str, AuthorizedDeviceRecord] = {}
         self._device_last_flushed: dict[str, float] = {}
         self._last_paired_event: PairedDeviceEventDict | None = None
@@ -93,6 +101,7 @@ class BridgeCryptoStore:
         self._net_secret_hex = identity.net_secret_hex
         self._cert_overlay_host = identity.cert_overlay_host
         self._cert_sni_host = identity.cert_sni_host
+        self._session_cipher = SessionCipher(identity.session_master_key_hex)
         devices = await self._state_store.list_devices()
         self._devices = {record.device_id: record for record in devices}
         self._device_last_flushed = {record.device_id: record.last_seen_at for record in devices}
@@ -195,6 +204,10 @@ class BridgeCryptoStore:
             proof_sig=proof_sig,
         )
 
+    def record_pairing_complete_failure(self, pair_token: str) -> tuple[bool, int]:
+        """递增当前活跃配对会话的阶段 2 失败次数，超限时立刻作废配对会话。"""
+        return self._pairing_manager.record_complete_failure(pair_token)
+
     async def finalize_pairing(self, pair_token: str) -> tuple[AuthorizedDeviceRecord | None, tuple[str, str] | None]:
         """阶段 2 校验 WebUI 令牌通过后，正式将设备写入已授权列表并作废配对码。"""
         await self.initialize()
@@ -215,8 +228,8 @@ class BridgeCryptoStore:
             last_seen_at=now,
             revoked=False,
         )
-        await self._state_store.upsert_device(record)
-        self._devices[device_id] = record
+        saved_record = await self._state_store.upsert_device(record)
+        self._devices[device_id] = saved_record
         self._device_last_flushed[device_id] = now
         self._last_paired_event = {
             "pairing_id": session.pairing_id,
@@ -226,7 +239,54 @@ class BridgeCryptoStore:
             "server_cert_short": self.cert_fingerprint_short,
             "paired_at": now,
         }
-        return record, None
+        return saved_record, None
+
+    async def seal_device_session(
+        self,
+        device_id: str,
+        webui_token: str,
+        *,
+        ttl_hours: int = DEFAULT_SESSION_TTL_HOURS,
+        now: float | None = None,
+    ) -> tuple[str, int]:
+        """为指定已授权设备封装带版本号与有效期的 mpbs1. AEAD 会话凭证。"""
+        await self.initialize()
+        cipher = self._session_cipher
+        if cipher is None:
+            raise RuntimeError("设备会话加密器尚未初始化")
+        record = self._devices.get(device_id)
+        if record is None or record.revoked:
+            raise SessionCipherError("BRIDGE_DEVICE_REVOKED", "设备未授权或已被吊销")
+        ttl_seconds = max(1, int(ttl_hours)) * 3600
+        return cipher.seal(
+            device_id=device_id,
+            session_version=record.session_version,
+            webui_token=webui_token,
+            ttl_seconds=ttl_seconds,
+            now=now,
+        )
+
+    async def unseal_device_session(
+        self,
+        device_id: str,
+        token: str,
+        *,
+        now: float | None = None,
+    ) -> UnsealedSession:
+        """校验并解封指定设备的 mpbs1. AEAD 会话凭证，返回原始 webui_token 与过期时间。"""
+        await self.initialize()
+        cipher = self._session_cipher
+        if cipher is None:
+            raise RuntimeError("设备会话加密器尚未初始化")
+        record = self._devices.get(device_id)
+        if record is None or record.revoked:
+            raise SessionCipherError("BRIDGE_DEVICE_REVOKED", "设备未授权或已被吊销")
+        return cipher.unseal(
+            token=token,
+            device_id=device_id,
+            session_version=record.session_version,
+            now=now,
+        )
 
     async def verify_request(
         self,
@@ -274,6 +334,7 @@ class BridgeCryptoStore:
                 "created_at": d.created_at,
                 "last_seen_at": d.last_seen_at,
                 "revoked": d.revoked,
+                "session_version": d.session_version,
             }
             for d in items
         ]
@@ -282,7 +343,7 @@ class BridgeCryptoStore:
         return sum(1 for d in self._devices.values() if not d.revoked)
 
     async def set_device_authorized(self, device_id: str, authorized: bool) -> bool:
-        """切换指定设备的授权状态并立即落盘。"""
+        """切换指定设备的授权状态并立即落盘；关闭授权时递增 session_version。"""
         await self.initialize()
         record = self._devices.get(device_id)
         if record is None:
@@ -291,7 +352,21 @@ class BridgeCryptoStore:
         if not changed:
             return False
         record.revoked = not authorized
+        if not authorized:
+            record.session_version += 1
         return True
+
+    async def bump_device_session_version(self, device_id: str) -> int | None:
+        """递增指定设备的 session_version 使其历史会话密文失效，返回新版本号。"""
+        await self.initialize()
+        record = self._devices.get(device_id)
+        if record is None:
+            return None
+        new_version = await self._state_store.bump_device_session_version(device_id)
+        if new_version is None:
+            return None
+        record.session_version = new_version
+        return new_version
 
     async def rename_device(self, device_id: str, new_name: str) -> DeviceSummaryDict | None:
         """修改插件端管理的设备名称并落盘。"""
@@ -313,6 +388,7 @@ class BridgeCryptoStore:
             "created_at": record.created_at,
             "last_seen_at": record.last_seen_at,
             "revoked": record.revoked,
+            "session_version": record.session_version,
         }
 
     async def revoke_device(self, device_id: str) -> bool:

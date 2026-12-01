@@ -6,14 +6,17 @@ import os
 import platform
 import shutil
 import stat
+import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import aiohttp
 
 from ..core.schemas import BinaryStatusDict
+from ..storage.models import BinaryIntegrityRecord
+from ..storage.store import BridgeStateStore
 
 EASYTIER_VERSION = "v2.7.1"
 
@@ -111,10 +114,21 @@ class DownloadTaskState:
 class EasyTierBinaryManager:
     """管理宿主机 EasyTier 核心程序与 easytier-cli 的安装、校验、异步下载与本地导入。"""
 
-    def __init__(self, runtime_dir: Path, log_cb: Callable[[str, str], None] | None = None) -> None:
+    def __init__(
+        self,
+        runtime_dir: Path,
+        log_cb: Callable[[str, str], None] | None = None,
+        *,
+        state_store: BridgeStateStore | None = None,
+        official_sha256sums: Mapping[str, str] | None = None,
+    ) -> None:
         self._bin_dir = Path(runtime_dir) / "easytier" / EASYTIER_VERSION
         self._bin_dir.mkdir(parents=True, exist_ok=True)
         self._log_cb = log_cb
+        self._state_store = state_store
+        self._official_sha256sums: Mapping[str, str] = (
+            OFFICIAL_SHA256SUMS if official_sha256sums is None else official_sha256sums
+        )
         self._platform_label, self._asset_name, self._binary_name = detect_platform_asset()
         self._cli_name = "easytier-cli.exe" if self._binary_name.endswith(".exe") else "easytier-cli"
         self._download_state = DownloadTaskState()
@@ -138,7 +152,7 @@ class EasyTierBinaryManager:
 
     @property
     def expected_sha256(self) -> str | None:
-        return OFFICIAL_SHA256SUMS.get(self._asset_name)
+        return self._official_sha256sums.get(self._asset_name)
 
     def missing_runtime_files(self) -> list[str]:
         """检查核心可执行文件与平台必需的同级运行库缺失项。"""
@@ -250,6 +264,7 @@ class EasyTierBinaryManager:
                             continue
                         self._download_state.phase = "extracting"
                         extracted = await asyncio.to_thread(self.extract_zip_to_bin, tmp_zip)
+                        await self._record_integrity_manifest(extracted)
                         tmp_zip.unlink(missing_ok=True)
                         self._download_state = DownloadTaskState(
                             running=False,
@@ -272,36 +287,38 @@ class EasyTierBinaryManager:
 
         self._download_state = DownloadTaskState(running=False, phase="failed", error=last_error)
 
-    def import_local_path(self, raw_path: str) -> BinaryStatusDict:
-        """从宿主机本地压缩包、解压目录或可执行文件路径导入 EasyTier 核心、CLI 与运行库。"""
-        source = Path(raw_path.strip()).expanduser()
+    async def import_local_path(self, raw_path: str) -> BinaryStatusDict:
+        """仅接受匹配当前平台与官方校验清单的 EasyTier .zip 压缩包并原子解压记录摘要。"""
+        extracted = await asyncio.to_thread(self._validate_and_extract_local_zip, raw_path)
+        await self._record_integrity_manifest(extracted)
+        self._log("INFO", f"已从本地官方压缩包导入核心与运行库（{self._asset_name}，共 {len(extracted)} 个文件）")
+        return self.status_snapshot()
+
+    def _validate_and_extract_local_zip(self, raw_path: str) -> list[str]:
+        cleaned = raw_path.strip()
+        if not cleaned:
+            raise ValueError("请输入本地官方 .zip 压缩包路径")
+        source = Path(cleaned).expanduser()
         if not source.exists():
             raise ValueError(f"指定路径不存在：{source}")
+        if source.is_dir() or not source.is_file():
+            raise ValueError("本地导入仅支持官方 .zip 压缩包文件，不支持目录或非普通文件")
+        if source.suffix.lower() != ".zip":
+            raise ValueError("本地导入仅支持官方 .zip 压缩包文件，不支持裸可执行文件或其他格式")
 
-        if source.is_dir():
-            binary_candidate = self._find_case_insensitive_file(source, self._binary_name)
-            if binary_candidate is None:
-                raise ValueError(f"目录中未找到 {self._binary_name}：{source}")
-            copied = self._copy_binary_and_sidekicks(binary_candidate)
-            self._log("INFO", f"已从本地目录导入核心与运行库（共 {len(copied)} 个文件）：{source}")
-            return self.status_snapshot()
+        expected_sha = self.expected_sha256
+        if not expected_sha:
+            raise ValueError(
+                f"当前平台架构 {self._platform_label} 不在 EasyTier {EASYTIER_VERSION} 官方校验清单中，拒绝导入"
+            )
 
-        if source.suffix.lower() == ".zip":
-            actual_sha = sha256_file(source).lower()
-            matched_asset = next((name for name, h in OFFICIAL_SHA256SUMS.items() if h.lower() == actual_sha), None)
-            if matched_asset is None:
-                raise ValueError(
-                    f"本地压缩包未匹配 EasyTier {EASYTIER_VERSION} 官方校验清单（SHA-256: {actual_sha[:16]}...）"
-                )
-            extracted = self.extract_zip_to_bin(source)
-            self._log("INFO", f"已从本地官方压缩包导入核心与运行库（{matched_asset}，共 {len(extracted)} 个文件）")
-            return self.status_snapshot()
-
-        if source.name.lower() not in {"easytier-core", "easytier-core.exe"}:
-            raise ValueError("本地导入仅支持官方 .zip 压缩包、解压目录或 easytier-core 可执行文件")
-        copied = self._copy_binary_and_sidekicks(source)
-        self._log("INFO", f"已从本地路径导入核心与同级运行库（共 {len(copied)} 个文件）：{source}")
-        return self.status_snapshot()
+        actual_sha = sha256_file(source).lower()
+        if actual_sha != expected_sha.lower():
+            raise ValueError(
+                f"压缩包未匹配当前平台（{self._asset_name}）的 EasyTier {EASYTIER_VERSION} 官方校验清单"
+                f"（SHA-256: {actual_sha[:16]}...）"
+            )
+        return self.extract_zip_to_bin(source)
 
     def extract_zip_to_bin(self, zip_path: Path) -> list[str]:
         """从官方压缩包提取主程序、CLI 工具以及同级目录全部动态运行库。"""
@@ -352,47 +369,77 @@ class EasyTierBinaryManager:
             raise ValueError(f"压缩包缺少必需运行文件：{', '.join(missing)}")
         return extracted_names
 
-    def _copy_binary_and_sidekicks(self, binary_file: Path) -> list[str]:
-        source_dir = binary_file.parent
+    async def _record_integrity_manifest(self, extracted_names: list[str]) -> list[BinaryIntegrityRecord]:
+        now = time.time()
+        records = await asyncio.to_thread(self._build_integrity_records, extracted_names, now)
+        if self._state_store is not None:
+            await self._state_store.replace_binary_integrity_manifest(records)
+        return records
+
+    def _build_integrity_records(self, extracted_names: list[str], now: float) -> list[BinaryIntegrityRecord]:
+        records: list[BinaryIntegrityRecord] = []
+        for filename in dict.fromkeys(extracted_names):
+            file_path = self._bin_dir / filename
+            if not file_path.is_file():
+                raise RuntimeError(f"解压后的运行文件缺失：{filename}")
+            records.append(
+                BinaryIntegrityRecord(
+                    filename=filename,
+                    sha256=sha256_file(file_path).lower(),
+                    asset_name=self._asset_name,
+                    easytier_version=EASYTIER_VERSION,
+                    updated_at=now,
+                )
+            )
+        return records
+
+    async def verify_installed_integrity(self) -> None:
+        """执行前复核磁盘上 EasyTier 核心程序、运行库与 CLI 的 SHA-256 完整性清单。"""
+        missing = self.missing_runtime_files()
+        if missing:
+            raise RuntimeError(f"EasyTier 运行文件缺失（{', '.join(missing)}），请重新下载或导入官方压缩包")
+        if self._state_store is None:
+            raise RuntimeError("缺少核心程序完整性清单存储，拒绝启动未校验的 EasyTier 程序")
+        manifest = await self._state_store.load_binary_integrity_manifest()
+        if not manifest:
+            raise RuntimeError("缺少 EasyTier 官方安装包完整性清单，请通过插件重新下载或导入官方 .zip 压缩包")
+        await asyncio.to_thread(self._verify_manifest_files_sync, manifest)
+
+    def _verify_manifest_files_sync(self, manifest: dict[str, BinaryIntegrityRecord]) -> None:
+        required_files: list[str] = [self._binary_name]
         if os.name == "nt":
-            missing_src = [
-                name
-                for name in _REQUIRED_WINDOWS_SIDEKICKS
-                if self._find_case_insensitive_file(source_dir, name) is None
-            ]
-            if missing_src:
-                raise ValueError(
-                    f"同级目录缺少运行库 {', '.join(missing_src)}，请直接导入官方 .zip 压缩包或补齐同级 DLL 文件"
+            required_files.extend(_REQUIRED_WINDOWS_SIDEKICKS)
+        manifest_by_lower = {name.lower(): record for name, record in manifest.items()}
+        for required in required_files:
+            if required.lower() not in manifest_by_lower:
+                raise RuntimeError(f"完整性清单缺少必需文件 {required}，请重新下载或导入官方 .zip 压缩包")
+
+        for record in manifest.values():
+            if record.asset_name != self._asset_name or record.easytier_version != EASYTIER_VERSION:
+                raise RuntimeError(
+                    f"完整性清单与当前目标包不匹配（期望 {self._asset_name}/{EASYTIER_VERSION}），请重新导入官方压缩包"
+                )
+            target_path = self._bin_dir / record.filename
+            if not target_path.is_file():
+                raise RuntimeError(f"已登记的 EasyTier 文件缺失：{record.filename}，请重新导入官方压缩包")
+            actual_sha = sha256_file(target_path).lower()
+            if actual_sha != record.sha256.lower():
+                raise RuntimeError(
+                    f"检测到 EasyTier 文件 {record.filename} 摘要不匹配，已拒绝执行，请重新导入官方压缩包"
                 )
 
-        copied: list[str] = []
-        target = self.binary_path
-        tmp_target = self._bin_dir / f".{self._binary_name}.tmp"
-        shutil.copy2(binary_file, tmp_target)
-        os.replace(tmp_target, target)
-        self._ensure_executable(target)
-        copied.append(self._binary_name)
-
-        cli_candidate = self._find_case_insensitive_file(source_dir, self._cli_name)
-        if cli_candidate is not None and cli_candidate.is_file():
-            cli_tmp = self._bin_dir / f".{self._cli_name}.tmp"
-            shutil.copy2(cli_candidate, cli_tmp)
-            os.replace(cli_tmp, self.cli_path)
-            self._ensure_executable(self.cli_path)
-            copied.append(self._cli_name)
-
-        if os.name == "nt":
-            for entry in source_dir.iterdir():
-                if not entry.is_file():
-                    continue
-                if entry.suffix.lower() not in _WINDOWS_SIDEKICK_SUFFIXES:
-                    continue
-                dst = self._bin_dir / entry.name
-                tmp_dst = self._bin_dir / f".{entry.name}.tmp"
-                shutil.copy2(entry, tmp_dst)
-                os.replace(tmp_dst, dst)
-                copied.append(entry.name)
-        return copied
+    async def verify_cli_integrity(self) -> bool:
+        """复核磁盘上 easytier-cli 的 SHA-256 与完整性清单是否一致。"""
+        if not self.is_cli_installed() or self._state_store is None:
+            return False
+        manifest = await self._state_store.load_binary_integrity_manifest()
+        record = manifest.get(self._cli_name)
+        if record is None:
+            return False
+        if record.asset_name != self._asset_name or record.easytier_version != EASYTIER_VERSION:
+            return False
+        actual_sha = await asyncio.to_thread(sha256_file, self.cli_path)
+        return actual_sha.lower() == record.sha256.lower()
 
     @staticmethod
     def _find_case_insensitive_file(directory: Path, filename: str) -> Path | None:

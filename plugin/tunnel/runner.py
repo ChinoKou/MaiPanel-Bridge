@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from ..core.config import TunnelFlags
@@ -176,7 +177,12 @@ class EasyTierTunnelProcess:
         self._telemetry_cache = None
         self._telemetry_cached_at = 0.0
 
-    async def collect_telemetry(self, cli_path: Path | None) -> TunnelTelemetryDict:
+    async def collect_telemetry(
+        self,
+        cli_path: Path | None,
+        *,
+        cli_verifier: Callable[[], Awaitable[bool]] | None = None,
+    ) -> TunnelTelemetryDict:
         """通过 easytier-cli 查询运行中 EasyTier 实例的实时节点、连接器与对等端状态。"""
         cli_ready = cli_path is not None and cli_path.is_file() and cli_path.stat().st_size > 0
         uptime = self.uptime_seconds()
@@ -198,7 +204,18 @@ class EasyTierTunnelProcess:
                 uptime_seconds=uptime,
                 rpc_port=self._rpc_port,
                 cli_available=False,
-                error="未检测到 easytier-cli，请在「核心程序与日志」重新下载或导入官方压缩包以启用隧道实时遥测",
+                error="未检测到 easytier-cli，请在「核心与日志」重新下载或导入官方压缩包以启用隧道实时遥测",
+            )
+
+        if cli_verifier is not None and not await cli_verifier():
+            return parse_cli_telemetry(
+                node_payload=None,
+                peer_payload=None,
+                connector_payload=None,
+                uptime_seconds=uptime,
+                rpc_port=self._rpc_port,
+                cli_available=False,
+                error="easytier-cli 完整性校验未通过，已拒绝执行遥测查询，请重新下载或导入官方压缩包",
             )
 
         now = time.time()

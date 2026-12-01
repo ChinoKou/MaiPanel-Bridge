@@ -1,17 +1,27 @@
-"""基于 aiohttp 的自签名 HTTPS/WSS 网关、运行时配置下发与上游 WebUI 动态反代服务。"""
+"""基于 aiohttp 的自签名 HTTPS/WSS 网关、AEAD 会话翻译、限流保护与上游 WebUI 动态反代服务。"""
 
 import asyncio
 import json
 import ssl
+import time
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from http.cookies import CookieError, SimpleCookie
 
 import aiohttp
 from aiohttp import web
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ..core.config import DEFAULT_OVERLAY_HOST, TunnelFlags
+from ..core.config import DEFAULT_OVERLAY_HOST, DEFAULT_SESSION_TTL_HOURS, TunnelFlags
 from ..core.logging import RedactedLogRing
 from ..core.schemas import RuntimeBridgeProfileDict
+from ..security.rate_limit import SlidingWindowRateLimiter
+from ..security.session_cipher import (
+    SessionCipherError,
+    decode_maibot_session_cookie,
+    encode_maibot_session_cookie,
+    is_sealed_session_token,
+)
 from ..security.store import BridgeCryptoStore
 from .upstream import UpstreamTarget
 
@@ -29,6 +39,33 @@ _HOP_BY_HOP_HEADERS: frozenset[str] = frozenset(
         "content-length",
     }
 )
+
+_STRIPPED_FORWARDING_HEADERS: frozenset[str] = frozenset(
+    {
+        "x-forwarded-for",
+        "x-real-ip",
+        "forwarded",
+        "x-forwarded-host",
+        "x-forwarded-proto",
+        "x-forwarded-port",
+        "true-client-ip",
+        "cf-connecting-ip",
+        "client-ip",
+        "via",
+    }
+)
+
+_COOKIE_STRIP_ON_INVALID_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/webui/health",
+        "/api/webui/version-compatibility",
+        "/api/webui/auth/verify",
+        "/api/webui/auth/logout",
+    }
+)
+
+_SESSION_COOKIE_NAME = "maibot_session"
+_UPSTREAM_IDENTITY_SERVICE = "MaiBot WebUI"
 
 
 class _PairBeginRequest(BaseModel):
@@ -56,11 +93,142 @@ class _PairCancelRequest(BaseModel):
     pair_token: str = ""
 
 
+@dataclass(eq=False)
+class _ActiveWsSession:
+    """记录单个设备的在线 WebSocket 隧道，支持主动断连与到期关闭。"""
+
+    device_id: str
+    client_ws: web.WebSocketResponse
+    upstream_ws: aiohttp.ClientWebSocketResponse
+    expiry_task: asyncio.Task[None] | None = None
+
+
 def _default_runtime_profile() -> RuntimeBridgeProfileDict:
     return {
         "peers": [],
         "tunnel_flags": TunnelFlags().to_dict(),
     }
+
+
+def evaluate_upstream_verify_response(status: int, body: bytes) -> tuple[bool, int, str]:
+    """严格白名单判定上游 /api/webui/auth/verify 响应，返回 (ok, http_status, message_or_code)。"""
+    if status == 429:
+        return False, 429, "上游登录尝试过于频繁，请稍后再试"
+    if status != 200:
+        return False, status, f"上游登录核验返回状态 {status}"
+    if not body:
+        return False, 502, "BRIDGE_UPSTREAM_INVALID_RESPONSE"
+    try:
+        parsed: object = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False, 502, "BRIDGE_UPSTREAM_INVALID_RESPONSE"
+    if not isinstance(parsed, dict):
+        return False, 502, "BRIDGE_UPSTREAM_INVALID_RESPONSE"
+    valid_field = parsed.get("valid")
+    if valid_field is True:
+        return True, 200, ""
+    if valid_field is False:
+        message = parsed.get("message")
+        return False, 401, str(message) if isinstance(message, str) and message.strip() else "访问令牌无效"
+    return False, 502, "BRIDGE_UPSTREAM_INVALID_RESPONSE"
+
+
+async def probe_upstream_identity(
+    base_url: str,
+    *,
+    session: aiohttp.ClientSession | None = None,
+) -> tuple[bool, str]:
+    """探测目标上游的 /api/webui/health，确认其为本机 MaiBot WebUI 服务。"""
+    health_url = f"{base_url.rstrip('/')}/api/webui/health"
+    timeout = aiohttp.ClientTimeout(total=3.0, connect=2.0, sock_read=3.0)
+    own_session = session is None
+    client = session if session is not None else aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+    try:
+        async with client.get(health_url, allow_redirects=False, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False, f"上游健康检查返回异常状态码 {resp.status}"
+            raw = await resp.read()
+        try:
+            parsed: object = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False, "上游健康检查响应不是合法 JSON"
+        if not isinstance(parsed, dict) or parsed.get("service") != _UPSTREAM_IDENTITY_SERVICE:
+            return False, "目标上游不是 MaiBot WebUI 服务"
+        return True, ""
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        return False, f"无法探测上游 MaiBot WebUI 健康接口：{exc}"
+    finally:
+        if own_session:
+            await client.close()
+
+
+def _parse_request_cookies(cookie_headers: Iterable[str]) -> tuple[str | None, list[tuple[str, str]]]:
+    """使用标准库 SimpleCookie 解析请求 Cookie，分离 maibot_session 与其余 Cookie。"""
+    session_value: str | None = None
+    other_cookies: list[tuple[str, str]] = []
+    for raw_header in cookie_headers:
+        jar: SimpleCookie = SimpleCookie()
+        try:
+            jar.load(raw_header)
+        except CookieError:
+            continue
+        for name, morsel in jar.items():
+            if name == _SESSION_COOKIE_NAME:
+                session_value = morsel.value
+            else:
+                other_cookies.append((name, morsel.value))
+    return session_value, other_cookies
+
+
+def _build_cookie_header(other_cookies: list[tuple[str, str]], session_cookie_value: str | None) -> str | None:
+    parts: list[str] = [f"{name}={value}" for name, value in other_cookies]
+    if session_cookie_value is not None:
+        parts.append(f"{_SESSION_COOKIE_NAME}={session_cookie_value}")
+    if not parts:
+        return None
+    return "; ".join(parts)
+
+
+def _extract_issued_maibot_session(set_cookie_headers: Iterable[str]) -> str | None:
+    """从上游 Set-Cookie 列表中提取非空且未立即过期的 maibot_session 原始令牌。"""
+    for raw_header in set_cookie_headers:
+        jar: SimpleCookie = SimpleCookie()
+        try:
+            jar.load(raw_header)
+        except CookieError:
+            continue
+        morsel = jar.get(_SESSION_COOKIE_NAME)
+        if morsel is None or not morsel.value:
+            continue
+        max_age_raw = str(morsel["max-age"]).strip()
+        if max_age_raw:
+            try:
+                if int(max_age_raw) <= 0:
+                    continue
+            except ValueError:
+                pass
+        return decode_maibot_session_cookie(morsel.value)
+    return None
+
+
+def _is_maibot_session_set_cookie(header_value: str) -> bool:
+    jar: SimpleCookie = SimpleCookie()
+    try:
+        jar.load(header_value)
+    except CookieError:
+        return _SESSION_COOKIE_NAME in header_value.lower()
+    return _SESSION_COOKIE_NAME in jar
+
+
+def _format_sealed_session_cookie(sealed_token: str, expires_at: int, *, now: float | None = None) -> str:
+    current = time.time() if now is None else now
+    max_age = max(1, int(expires_at - current))
+    return f"{_SESSION_COOKIE_NAME}={sealed_token}; Max-Age={max_age}; HttpOnly; SameSite=Lax; Path=/"
+
+
+def _normalize_path(path: str) -> str:
+    cleaned = path.rstrip("/")
+    return cleaned if cleaned else "/"
 
 
 class BridgeProxyServer:
@@ -73,12 +241,18 @@ class BridgeProxyServer:
         upstream_resolver: Callable[[], UpstreamTarget],
         server_name_provider: Callable[[], str],
         runtime_profile_provider: Callable[[], RuntimeBridgeProfileDict] | None = None,
+        session_ttl_hours_provider: Callable[[], int] | None = None,
     ) -> None:
         self._crypto_store = crypto_store
         self._log_ring = log_ring
         self._upstream_resolver = upstream_resolver
         self._server_name_provider = server_name_provider
         self._runtime_profile_provider = runtime_profile_provider or _default_runtime_profile
+        self._session_ttl_hours_provider = session_ttl_hours_provider or (lambda: DEFAULT_SESSION_TTL_HOURS)
+
+        self._pair_begin_limiter = SlidingWindowRateLimiter(max_failures=10, window_seconds=60.0)
+        self._verify_limiter = SlidingWindowRateLimiter(max_failures=3, window_seconds=300.0)
+        self._active_ws: dict[str, set[_ActiveWsSession]] = {}
 
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
@@ -94,6 +268,11 @@ class BridgeProxyServer:
     @property
     def listen_port(self) -> int:
         return self._listen_port
+
+    def active_ws_count(self, device_id: str | None = None) -> int:
+        if device_id is not None:
+            return len(self._active_ws.get(device_id, set()))
+        return sum(len(items) for items in self._active_ws.values())
 
     async def start(
         self,
@@ -142,6 +321,9 @@ class BridgeProxyServer:
 
     async def stop(self) -> None:
         self._running = False
+        all_device_ids = list(self._active_ws.keys())
+        if all_device_ids:
+            await self.disconnect_devices(all_device_ids, code=1001, reason="gateway_stopping")
         if self._site is not None:
             await self._site.stop()
             self._site = None
@@ -153,11 +335,58 @@ class BridgeProxyServer:
             self._client_session = None
         self._listen_port = 0
 
+    async def disconnect_devices(
+        self,
+        device_ids: Iterable[str],
+        *,
+        code: int = 4001,
+        reason: str = "device_revoked",
+    ) -> int:
+        """立即断开指定设备集合下的全部活跃 WebSocket 连接。"""
+        targets: list[_ActiveWsSession] = []
+        for raw_id in device_ids:
+            cleaned = raw_id.strip()
+            if not cleaned:
+                continue
+            sessions = self._active_ws.get(cleaned)
+            if sessions:
+                targets.extend(list(sessions))
+
+        closed_count = 0
+        reason_bytes = reason.encode("utf-8")
+        for ws_session in targets:
+            if ws_session.expiry_task is not None and not ws_session.expiry_task.done():
+                ws_session.expiry_task.cancel()
+            try:
+                if not ws_session.client_ws.closed:
+                    await ws_session.client_ws.close(code=code, message=reason_bytes)
+                    closed_count += 1
+            except Exception:
+                pass
+            try:
+                if not ws_session.upstream_ws.closed:
+                    await ws_session.upstream_ws.close()
+            except Exception:
+                pass
+        return closed_count
+
+    async def _verify_upstream_identity(self, base_url: str) -> tuple[bool, str]:
+        return await probe_upstream_identity(base_url, session=self._client_session)
+
     async def _handle_pair_begin(self, request: web.Request) -> web.Response:
+        allowed, retry_after = self._pair_begin_limiter.check()
+        if not allowed:
+            return web.json_response(
+                {"error_code": "BRIDGE_PAIR_RATE_LIMITED", "message": "配对握手失败次数过多，请稍后重试"},
+                status=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+
         try:
             raw_payload: object = await request.json()
             payload = _PairBeginRequest.model_validate(raw_payload)
         except (ValidationError, Exception):
+            self._pair_begin_limiter.record_failure()
             return web.json_response(
                 {"error_code": "BRIDGE_BAD_REQUEST", "message": "请求体必须是合法 JSON"}, status=400
             )
@@ -170,10 +399,12 @@ class BridgeProxyServer:
             proof_sig=payload.proof_sig,
         )
         if error is not None or session is None:
+            self._pair_begin_limiter.record_failure()
             code, msg = error or ("BRIDGE_PAIR_FAILED", "配对握手失败")
             self._log_ring.add("WARN", f"配对阶段 1 校验未通过：{code}")
             return web.json_response({"error_code": code, "message": msg}, status=403)
 
+        self._pair_begin_limiter.reset()
         profile = self._runtime_profile_provider()
         self._log_ring.add(
             "INFO",
@@ -215,11 +446,31 @@ class BridgeProxyServer:
             self._log_ring.add("WARN", f"配对阶段 2 归属校验未通过：{code}")
             return web.json_response({"error_code": code, "message": msg}, status=403)
 
+        allowed, retry_after_sec = self._verify_limiter.check()
+        if not allowed:
+            self._log_ring.add("WARN", f"配对登录核验触发网关熔断保护，需等待 {retry_after_sec} 秒")
+            return web.json_response(
+                {
+                    "error_code": "BRIDGE_VERIFY_RATE_LIMITED",
+                    "message": f"登录令牌错误次数过多，请等待 {retry_after_sec} 秒后重试",
+                },
+                status=429,
+                headers={"Retry-After": str(retry_after_sec)},
+            )
+
         client_session = self._client_session
         if client_session is None:
             return web.json_response({"error_code": "BRIDGE_NOT_READY", "message": "网关尚未就绪"}, status=503)
 
         upstream = self._upstream_resolver()
+        identity_ok, identity_err = await self._verify_upstream_identity(upstream.base_url)
+        if not identity_ok:
+            self._log_ring.add("ERROR", f"上游 MaiBot WebUI 身份校验未通过：{identity_err}")
+            return web.json_response(
+                {"error_code": "BRIDGE_UPSTREAM_IDENTITY_MISMATCH", "message": identity_err},
+                status=502,
+            )
+
         verify_url = f"{upstream.base_url.rstrip('/')}/api/webui/auth/verify"
         try:
             async with client_session.post(
@@ -230,7 +481,6 @@ class BridgeProxyServer:
                 upstream_status = upstream_resp.status
                 upstream_body = await upstream_resp.read()
                 upstream_content_type = upstream_resp.headers.get("Content-Type", "application/json")
-                set_cookies = upstream_resp.headers.getall("Set-Cookie", [])
                 retry_after = upstream_resp.headers.get("Retry-After")
         except aiohttp.ClientError as exc:
             self._log_ring.add("ERROR", f"向本机 WebUI 核验登录令牌失败：{exc}")
@@ -239,36 +489,53 @@ class BridgeProxyServer:
                 status=502,
             )
 
-        valid_login = upstream_status == 200
-        if valid_login and upstream_body:
-            try:
-                parsed_body: object = json.loads(upstream_body.decode("utf-8"))
-                if isinstance(parsed_body, dict) and parsed_body.get("valid") is False:
-                    valid_login = False
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                pass
-
+        valid_login, eval_status, eval_detail = evaluate_upstream_verify_response(upstream_status, upstream_body)
         if not valid_login:
-            resp_status = 401 if upstream_status == 200 else upstream_status
+            if eval_status == 502 and eval_detail == "BRIDGE_UPSTREAM_INVALID_RESPONSE":
+                self._log_ring.add("ERROR", "上游 WebUI 登录核验返回非预期响应格式")
+                return web.json_response(
+                    {"error_code": "BRIDGE_UPSTREAM_INVALID_RESPONSE", "message": "上游 WebUI 登录响应格式无效"},
+                    status=502,
+                )
+            if eval_status == 401:
+                self._verify_limiter.record_failure()
+                locked, attempts = self._crypto_store.record_pairing_complete_failure(payload.pair_token)
+                if locked:
+                    self._log_ring.add("WARN", f"配对阶段 2 令牌连续错误 {attempts} 次，已自动作废配对码")
+                    return web.json_response(
+                        {
+                            "error_code": "BRIDGE_PAIR_LOCKED",
+                            "message": "访问令牌连续核验失败，配对码已作废，请重新扫码配对",
+                        },
+                        status=403,
+                    )
             fail_resp = web.Response(
-                status=resp_status,
-                body=upstream_body,
-                headers={"Content-Type": upstream_content_type},
+                status=eval_status,
+                body=upstream_body
+                if upstream_body
+                else json.dumps({"valid": False, "message": eval_detail}).encode("utf-8"),
+                headers={"Content-Type": upstream_content_type if upstream_body else "application/json"},
             )
             if retry_after:
                 fail_resp.headers["Retry-After"] = retry_after
-            self._log_ring.add("WARN", f"配对登录令牌校验未通过，上游返回状态 {resp_status}")
+            self._log_ring.add("WARN", f"配对登录令牌校验未通过，上游返回状态 {eval_status}")
             return fail_resp
 
+        self._verify_limiter.reset()
         device, finalize_error = await self._crypto_store.finalize_pairing(payload.pair_token)
         if finalize_error is not None or device is None:
             code, msg = finalize_error or ("BRIDGE_PAIR_EXPIRED", "配对会话已失效")
             self._log_ring.add("WARN", f"配对最终入库未通过：{code}")
             return web.json_response({"error_code": code, "message": msg}, status=403)
 
+        sealed_token, expires_at = await self._crypto_store.seal_device_session(
+            device.device_id,
+            webui_token,
+            ttl_hours=self._session_ttl_hours_provider(),
+        )
         profile = self._runtime_profile_provider()
         self._log_ring.add("INFO", f"设备已完成登录与配对入库：{device.device_name}（{device.device_id}）")
-        ok_resp = web.json_response(
+        return web.json_response(
             {
                 "device_id": device.device_id,
                 "device_name": device.device_name,
@@ -276,11 +543,10 @@ class BridgeProxyServer:
                 "server_name": self._server_name_provider(),
                 "peers": profile["peers"],
                 "tunnel_flags": profile["tunnel_flags"],
+                "session_token": sealed_token,
+                "session_expires_at": float(expires_at),
             }
         )
-        for cookie_header in set_cookies:
-            ok_resp.headers.add("Set-Cookie", cookie_header)
-        return ok_resp
 
     async def _handle_pair_cancel(self, request: web.Request) -> web.Response:
         pair_token: str | None = None
@@ -329,8 +595,9 @@ class BridgeProxyServer:
             and "upgrade" in request.headers.get("Connection", "").lower()
         )
         body_bytes = b"" if is_ws else await request.read()
+        device_id = request.headers.get("X-MaiPanel-Device-Id", "").strip()
         ok, err_code, err_msg = await self._crypto_store.verify_request(
-            device_id=request.headers.get("X-MaiPanel-Device-Id", ""),
+            device_id=device_id,
             timestamp_str=request.headers.get("X-MaiPanel-Timestamp", ""),
             nonce=request.headers.get("X-MaiPanel-Nonce", ""),
             signature_b64url=request.headers.get("X-MaiPanel-Signature", ""),
@@ -345,12 +612,301 @@ class BridgeProxyServer:
                 status=403,
             )
 
+        norm_path = _normalize_path(request.path)
+        raw_session_cookie, other_cookies = _parse_request_cookies(request.headers.getall("Cookie", []))
+        translated_cookie_value: str | None = None
+        session_expires_at: int | None = None
+
+        if raw_session_cookie is not None:
+            try:
+                unsealed = await self._crypto_store.unseal_device_session(device_id, raw_session_cookie)
+                translated_cookie_value = encode_maibot_session_cookie(unsealed.webui_token)
+                session_expires_at = unsealed.expires_at
+            except SessionCipherError as exc:
+                if norm_path == "/api/webui/auth/check":
+                    return web.json_response({"authenticated": False})
+                if norm_path not in _COOKIE_STRIP_ON_INVALID_PATHS:
+                    status_code = 403 if exc.code == "BRIDGE_DEVICE_REVOKED" else 401
+                    return web.json_response({"error_code": exc.code, "message": exc.message}, status=status_code)
+        elif is_ws or norm_path == "/api/webui/ws":
+            return web.json_response(
+                {"error_code": "BRIDGE_SESSION_MISSING", "message": "缺少设备会话凭证"},
+                status=401,
+            )
+
         upstream = self._upstream_resolver()
         target_url = f"{upstream.base_url.rstrip('/')}{request.raw_path}"
-        forward_headers = self._filter_request_headers(request.headers.items())
+        forward_headers = self._filter_request_headers(request.headers.items(), strip_cookie=True)
+        cookie_header = _build_cookie_header(other_cookies, translated_cookie_value)
+        if cookie_header is not None:
+            forward_headers.append(("Cookie", cookie_header))
+
         if is_ws:
-            return await self._proxy_websocket(request, target_url, forward_headers)
+            if session_expires_at is None:
+                return web.json_response(
+                    {"error_code": "BRIDGE_SESSION_MISSING", "message": "缺少设备会话凭证"},
+                    status=401,
+                )
+            return await self._proxy_websocket(
+                request=request,
+                device_id=device_id,
+                session_expires_at=session_expires_at,
+                target_url=target_url,
+                headers=forward_headers,
+            )
+
+        method_upper = request.method.upper()
+        if method_upper == "POST" and norm_path == "/api/webui/auth/verify":
+            return await self._handle_proxy_auth_verify(device_id, target_url, forward_headers, body_bytes)
+        if method_upper == "POST" and norm_path == "/api/webui/auth/update":
+            if session_expires_at is None:
+                return web.json_response(
+                    {"error_code": "BRIDGE_SESSION_MISSING", "message": "修改令牌需要有效的设备会话"},
+                    status=401,
+                )
+            return await self._handle_proxy_auth_update(device_id, target_url, forward_headers, body_bytes)
+        if method_upper == "POST" and norm_path == "/api/webui/auth/regenerate":
+            return await self._handle_proxy_auth_regenerate(device_id, target_url, forward_headers, body_bytes)
+        if method_upper == "POST" and norm_path == "/api/webui/setup/reset":
+            return await self._handle_proxy_setup_reset(device_id, target_url, forward_headers, body_bytes)
+
         return await self._proxy_http(request, target_url, forward_headers, body_bytes)
+
+    async def _handle_proxy_auth_verify(
+        self,
+        device_id: str,
+        target_url: str,
+        headers: list[tuple[str, str]],
+        body_bytes: bytes,
+    ) -> web.Response:
+        session = self._client_session
+        if session is None:
+            return web.json_response({"error_code": "BRIDGE_NOT_READY", "message": "网关尚未就绪"}, status=503)
+
+        try:
+            raw_json: object = json.loads(body_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return web.json_response(
+                {"error_code": "BRIDGE_BAD_REQUEST", "message": "请求体必须是合法 JSON"}, status=400
+            )
+        if not isinstance(raw_json, dict) or not isinstance(raw_json.get("token"), str):
+            return web.json_response({"error_code": "BRIDGE_BAD_REQUEST", "message": "缺少 token 字段"}, status=400)
+
+        submitted_token = raw_json["token"]
+        if not submitted_token:
+            return web.json_response({"error_code": "BRIDGE_BAD_REQUEST", "message": "访问令牌不能为空"}, status=400)
+
+        if is_sealed_session_token(submitted_token):
+            try:
+                unsealed = await self._crypto_store.unseal_device_session(device_id, submitted_token)
+            except SessionCipherError as exc:
+                status_code = 403 if exc.code == "BRIDGE_DEVICE_REVOKED" else 401
+                return web.json_response({"error_code": exc.code, "message": exc.message}, status=status_code)
+            effective_token = unsealed.webui_token
+        else:
+            effective_token = submitted_token
+
+        allowed, retry_after_sec = self._verify_limiter.check()
+        if not allowed:
+            return web.json_response(
+                {
+                    "error_code": "BRIDGE_VERIFY_RATE_LIMITED",
+                    "message": f"登录令牌错误次数过多，请等待 {retry_after_sec} 秒后重试",
+                },
+                status=429,
+                headers={"Retry-After": str(retry_after_sec)},
+            )
+
+        rewritten_payload = dict(raw_json)
+        rewritten_payload["token"] = effective_token
+        rewritten_body = json.dumps(rewritten_payload, ensure_ascii=False).encode("utf-8")
+        cleaned_headers = [(k, v) for k, v in headers if k.lower() != "content-type"]
+        cleaned_headers.append(("Content-Type", "application/json"))
+
+        try:
+            async with session.post(
+                target_url,
+                headers=cleaned_headers,
+                data=rewritten_body,
+                allow_redirects=False,
+            ) as upstream_resp:
+                upstream_status = upstream_resp.status
+                upstream_body = await upstream_resp.read()
+                upstream_headers = list(upstream_resp.headers.items())
+        except aiohttp.ClientError as exc:
+            self._log_ring.add("ERROR", f"转发登录核验至本机 WebUI 失败：{exc}")
+            return web.json_response(
+                {"error_code": "BRIDGE_UPSTREAM_UNREACHABLE", "message": "无法连接宿主机 MaiBot WebUI"},
+                status=502,
+            )
+
+        valid_login, eval_status, eval_detail = evaluate_upstream_verify_response(upstream_status, upstream_body)
+        if not valid_login:
+            if eval_status == 502 and eval_detail == "BRIDGE_UPSTREAM_INVALID_RESPONSE":
+                return web.json_response(
+                    {"error_code": "BRIDGE_UPSTREAM_INVALID_RESPONSE", "message": "上游 WebUI 登录响应格式无效"},
+                    status=502,
+                )
+            if eval_status == 401:
+                self._verify_limiter.record_failure()
+            resp = web.Response(status=eval_status, body=upstream_body)
+            self._copy_sanitized_response_headers(upstream_headers, resp)
+            return resp
+
+        self._verify_limiter.reset()
+        sealed_token, expires_at = await self._crypto_store.seal_device_session(
+            device_id,
+            effective_token,
+            ttl_hours=self._session_ttl_hours_provider(),
+        )
+        resp = web.Response(status=200, body=upstream_body)
+        self._copy_sanitized_response_headers(upstream_headers, resp)
+        resp.headers.add("Set-Cookie", _format_sealed_session_cookie(sealed_token, expires_at))
+        return resp
+
+    async def _handle_proxy_auth_update(
+        self,
+        device_id: str,
+        target_url: str,
+        headers: list[tuple[str, str]],
+        body_bytes: bytes,
+    ) -> web.Response:
+        session = self._client_session
+        if session is None:
+            return web.json_response({"error_code": "BRIDGE_NOT_READY", "message": "网关尚未就绪"}, status=503)
+
+        new_token: str | None = None
+        try:
+            parsed_req: object = json.loads(body_bytes.decode("utf-8"))
+            if isinstance(parsed_req, dict) and isinstance(parsed_req.get("new_token"), str):
+                candidate = parsed_req["new_token"]
+                if candidate:
+                    new_token = candidate
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            new_token = None
+
+        try:
+            async with session.post(
+                target_url,
+                headers=headers,
+                data=body_bytes if body_bytes else None,
+                allow_redirects=False,
+            ) as upstream_resp:
+                upstream_status = upstream_resp.status
+                upstream_body = await upstream_resp.read()
+                upstream_headers = list(upstream_resp.headers.items())
+        except aiohttp.ClientError as exc:
+            self._log_ring.add("ERROR", f"转发修改令牌请求至本机 WebUI 失败：{exc}")
+            return web.json_response(
+                {"error_code": "BRIDGE_UPSTREAM_UNREACHABLE", "message": "无法连接宿主机 MaiBot WebUI"},
+                status=502,
+            )
+
+        resp = web.Response(status=upstream_status, body=upstream_body)
+        self._copy_sanitized_response_headers(upstream_headers, resp)
+        if upstream_status == 200 and new_token is not None:
+            try:
+                parsed_resp: object = json.loads(upstream_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                parsed_resp = None
+            if isinstance(parsed_resp, dict) and parsed_resp.get("success") is True:
+                sealed_token, expires_at = await self._crypto_store.seal_device_session(
+                    device_id,
+                    new_token,
+                    ttl_hours=self._session_ttl_hours_provider(),
+                )
+                resp.headers.add("Set-Cookie", _format_sealed_session_cookie(sealed_token, expires_at))
+        return resp
+
+    async def _handle_proxy_auth_regenerate(
+        self,
+        device_id: str,
+        target_url: str,
+        headers: list[tuple[str, str]],
+        body_bytes: bytes,
+    ) -> web.Response:
+        session = self._client_session
+        if session is None:
+            return web.json_response({"error_code": "BRIDGE_NOT_READY", "message": "网关尚未就绪"}, status=503)
+
+        try:
+            async with session.post(
+                target_url,
+                headers=headers,
+                data=body_bytes if body_bytes else None,
+                allow_redirects=False,
+            ) as upstream_resp:
+                upstream_status = upstream_resp.status
+                upstream_body = await upstream_resp.read()
+                upstream_headers = list(upstream_resp.headers.items())
+        except aiohttp.ClientError as exc:
+            self._log_ring.add("ERROR", f"转发重新生成令牌请求至本机 WebUI 失败：{exc}")
+            return web.json_response(
+                {"error_code": "BRIDGE_UPSTREAM_UNREACHABLE", "message": "无法连接宿主机 MaiBot WebUI"},
+                status=502,
+            )
+
+        resp = web.Response(status=upstream_status, body=upstream_body)
+        self._copy_sanitized_response_headers(upstream_headers, resp)
+        if upstream_status == 200:
+            try:
+                parsed_resp: object = json.loads(upstream_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                parsed_resp = None
+            if (
+                isinstance(parsed_resp, dict)
+                and parsed_resp.get("success") is True
+                and isinstance(parsed_resp.get("token"), str)
+                and parsed_resp["token"]
+            ):
+                sealed_token, expires_at = await self._crypto_store.seal_device_session(
+                    device_id,
+                    parsed_resp["token"],
+                    ttl_hours=self._session_ttl_hours_provider(),
+                )
+                resp.headers.add("Set-Cookie", _format_sealed_session_cookie(sealed_token, expires_at))
+        return resp
+
+    async def _handle_proxy_setup_reset(
+        self,
+        device_id: str,
+        target_url: str,
+        headers: list[tuple[str, str]],
+        body_bytes: bytes,
+    ) -> web.Response:
+        session = self._client_session
+        if session is None:
+            return web.json_response({"error_code": "BRIDGE_NOT_READY", "message": "网关尚未就绪"}, status=503)
+
+        try:
+            async with session.post(
+                target_url,
+                headers=headers,
+                data=body_bytes if body_bytes else None,
+                allow_redirects=False,
+            ) as upstream_resp:
+                upstream_status = upstream_resp.status
+                upstream_body = await upstream_resp.read()
+                upstream_headers = list(upstream_resp.headers.items())
+                upstream_set_cookies = upstream_resp.headers.getall("Set-Cookie", [])
+        except aiohttp.ClientError as exc:
+            self._log_ring.add("ERROR", f"转发配置重置请求至本机 WebUI 失败：{exc}")
+            return web.json_response(
+                {"error_code": "BRIDGE_UPSTREAM_UNREACHABLE", "message": "无法连接宿主机 MaiBot WebUI"},
+                status=502,
+            )
+
+        resp = web.Response(status=upstream_status, body=upstream_body)
+        self._copy_sanitized_response_headers(upstream_headers, resp)
+        issued_raw_token = _extract_issued_maibot_session(upstream_set_cookies)
+        if upstream_status == 200 and issued_raw_token is not None:
+            sealed_token, expires_at = await self._crypto_store.seal_device_session(
+                device_id,
+                issued_raw_token,
+                ttl_hours=self._session_ttl_hours_provider(),
+            )
+            resp.headers.add("Set-Cookie", _format_sealed_session_cookie(sealed_token, expires_at))
+        return resp
 
     async def _proxy_http(
         self,
@@ -371,10 +927,7 @@ class BridgeProxyServer:
                 allow_redirects=False,
             ) as upstream_resp:
                 resp = web.StreamResponse(status=upstream_resp.status, reason=upstream_resp.reason)
-                for key, value in upstream_resp.headers.items():
-                    if key.lower() in _HOP_BY_HOP_HEADERS:
-                        continue
-                    resp.headers.add(key, value)
+                self._copy_sanitized_response_headers(upstream_resp.headers.items(), resp)
                 await resp.prepare(request)
                 async for chunk in upstream_resp.content.iter_chunked(65536):
                     await resp.write(chunk)
@@ -389,7 +942,10 @@ class BridgeProxyServer:
 
     async def _proxy_websocket(
         self,
+        *,
         request: web.Request,
+        device_id: str,
+        session_expires_at: int,
         target_url: str,
         headers: list[tuple[str, str]],
     ) -> web.WebSocketResponse:
@@ -415,6 +971,26 @@ class BridgeProxyServer:
 
         client_ws = web.WebSocketResponse(protocols=protocols, autoping=True, heartbeat=30.0)
         await client_ws.prepare(request)
+
+        active = _ActiveWsSession(device_id=device_id, client_ws=client_ws, upstream_ws=upstream_ws)
+        device_bucket = self._active_ws.setdefault(device_id, set())
+        device_bucket.add(active)
+
+        async def expire_guard() -> None:
+            remaining = max(0.0, float(session_expires_at) - time.time())
+            await asyncio.sleep(remaining)
+            try:
+                if not client_ws.closed:
+                    await client_ws.close(code=4001, message=b"session_expired")
+            except Exception:
+                pass
+            try:
+                if not upstream_ws.closed:
+                    await upstream_ws.close()
+            except Exception:
+                pass
+
+        active.expiry_task = asyncio.create_task(expire_guard())
 
         async def client_to_upstream() -> None:
             async for msg in client_ws:
@@ -450,6 +1026,13 @@ class BridgeProxyServer:
                 if not task.cancelled():
                     task.exception()
         finally:
+            if active.expiry_task is not None and not active.expiry_task.done():
+                active.expiry_task.cancel()
+            bucket = self._active_ws.get(device_id)
+            if bucket is not None:
+                bucket.discard(active)
+                if not bucket:
+                    self._active_ws.pop(device_id, None)
             if not upstream_ws.closed:
                 await upstream_ws.close()
             if not client_ws.closed:
@@ -457,11 +1040,30 @@ class BridgeProxyServer:
         return client_ws
 
     @staticmethod
-    def _filter_request_headers(raw_headers: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    def _copy_sanitized_response_headers(
+        raw_headers: Iterable[tuple[str, str]],
+        response: web.StreamResponse,
+    ) -> None:
+        for key, value in raw_headers:
+            low = key.lower()
+            if low in _HOP_BY_HOP_HEADERS:
+                continue
+            if low == "set-cookie" and _is_maibot_session_set_cookie(value):
+                continue
+            response.headers.add(key, value)
+
+    @staticmethod
+    def _filter_request_headers(
+        raw_headers: Iterable[tuple[str, str]],
+        *,
+        strip_cookie: bool = False,
+    ) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
         for key, value in raw_headers:
             low = key.lower()
-            if low in _HOP_BY_HOP_HEADERS or low.startswith("x-maipanel-"):
+            if low in _HOP_BY_HOP_HEADERS or low in _STRIPPED_FORWARDING_HEADERS or low.startswith("x-maipanel-"):
+                continue
+            if strip_cookie and low == "cookie":
                 continue
             out.append((key, value))
         return out

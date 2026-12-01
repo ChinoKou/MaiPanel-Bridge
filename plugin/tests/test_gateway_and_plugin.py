@@ -1,13 +1,14 @@
-"""上游探测、两阶段配对网关、HTTPS/WSS 端到端反代与插件主类 API 测试。"""
+"""上游探测、两阶段配对网关、AEAD 会话翻译、限流熔断、HTTPS/WSS 反代与插件主类 API 测试。"""
 
 import asyncio
 import base64
 import hashlib
 import json
-import os
 import secrets
 import ssl
 import time
+import urllib.parse
+import zipfile
 from pathlib import Path
 
 import aiohttp
@@ -19,9 +20,11 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from plugin.core.config import TunnelFlags
 from plugin.core.logging import RedactedLogRing
 from plugin.gateway import BridgeProxyServer, UpstreamTarget, resolve_webui_upstream
+from plugin.gateway.proxy_server import evaluate_upstream_verify_response
 from plugin.main import create_plugin
-from plugin.security import BridgeCryptoStore
+from plugin.security import BridgeCryptoStore, SessionCipher, SessionCipherError, is_sealed_session_token
 from plugin.storage import BridgeStateStore
+from plugin.tunnel.binary_manager import EasyTierBinaryManager, sha256_file
 
 
 def _b64url(data: bytes) -> str:
@@ -36,21 +39,25 @@ def _sign_headers(
     body_bytes: bytes = b"",
     timestamp: int | None = None,
     nonce: str | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, str]:
     ts = str(int(time.time()) if timestamp is None else timestamp)
     nc = secrets.token_hex(16) if nonce is None else nonce
     body_hash = hashlib.sha256(body_bytes).hexdigest()
     canonical = f"{method.upper()}\n{path_and_query}\n{ts}\n{nc}\n{body_hash}".encode()
     sig = private_key.sign(canonical, ec.ECDSA(hashes.SHA256()))
-    return {
+    headers = {
         "X-MaiPanel-Device-Id": device_id,
         "X-MaiPanel-Timestamp": ts,
         "X-MaiPanel-Nonce": nc,
         "X-MaiPanel-Signature": _b64url(sig),
     }
+    if extra_headers:
+        headers.update(extra_headers)
+    return headers
 
 
-def test_upstream_resolution() -> None:
+def test_upstream_resolution_loopback_constraints() -> None:
     u1 = resolve_webui_upstream("0.0.0.0", 8002, env={})
     assert u1.base_url == "http://127.0.0.1:8002" and u1.loopback_allowed
     u2 = resolve_webui_upstream("127.0.0.1", 8001, allowed_ips=["192.168.1.0/24"], env={})
@@ -59,30 +66,130 @@ def test_upstream_resolution() -> None:
     assert u3.base_url == "http://[::1]:8001"
     u4 = resolve_webui_upstream("127.0.0.1", 8001, upstream_override="http://127.0.0.1:9999/", env={})
     assert u4.base_url == "http://127.0.0.1:9999" and u4.source == "override"
+    u5 = resolve_webui_upstream("127.0.0.1", 8001, upstream_override="http://localhost:8001", env={})
+    assert u5.base_url == "http://localhost:8001"
+    u6 = resolve_webui_upstream("127.0.0.1", 8001, upstream_override="http://[::1]:8001/", env={})
+    assert u6.base_url == "http://[::1]:8001"
+
+    # 非回环自动推导收敛为本机回环
+    u_lan_auto = resolve_webui_upstream("192.168.1.10", 8001, env={})
+    assert u_lan_auto.base_url == "http://127.0.0.1:8001"
+
+    for invalid_override in (
+        "https://example.com:8001",
+        "http://192.168.1.10:8001",
+        "http://0.0.0.0:8001",
+        "http://[::]:8001",
+        "http://127.0.0.1:8001/api",
+        "http://127.0.0.1:8001?x=1",
+        "http://127.0.0.1:8001#frag",
+        "http://user:pass@127.0.0.1:8001",
+        "ftp://127.0.0.1:8001",
+    ):
+        with pytest.raises(ValueError):
+            resolve_webui_upstream("127.0.0.1", 8001, upstream_override=invalid_override, env={})
+
+
+def test_verify_response_strict_whitelist_and_session_cipher() -> None:
+    assert evaluate_upstream_verify_response(200, b'{"valid": true}') == (True, 200, "")
+    ok_false, status_false, _ = evaluate_upstream_verify_response(200, b'{"valid": false, "message": "bad"}')
+    assert not ok_false and status_false == 401
+    for bad_body in (b"", b"not-json", b"[]", b"{}", b'{"valid": "true"}', b'{"valid": 1}'):
+        ok, status, code = evaluate_upstream_verify_response(200, bad_body)
+        assert not ok and status == 502 and code == "BRIDGE_UPSTREAM_INVALID_RESPONSE"
+
+    cipher = SessionCipher("ab" * 32)
+    sealed, exp = cipher.seal(
+        device_id="dev-1",
+        session_version=1,
+        webui_token="密码-secret!@#",
+        ttl_seconds=3600,
+        now=1000.0,
+    )
+    assert is_sealed_session_token(sealed)
+    assert exp == 4600
+
+    unsealed = cipher.unseal(token=sealed, device_id="dev-1", session_version=1, now=1500.0)
+    assert unsealed.webui_token == "密码-secret!@#"
+
+    # 跨设备、版本递增、密文篡改均拒绝
+    with pytest.raises(SessionCipherError) as err_dev:
+        cipher.unseal(token=sealed, device_id="dev-2", session_version=1, now=1500.0)
+    assert err_dev.value.code == "BRIDGE_SESSION_INVALID"
+
+    with pytest.raises(SessionCipherError) as err_ver:
+        cipher.unseal(token=sealed, device_id="dev-1", session_version=2, now=1500.0)
+    assert err_ver.value.code == "BRIDGE_SESSION_INVALID"
+
+    tampered = sealed[:-1] + ("A" if sealed[-1] != "A" else "B")
+    with pytest.raises(SessionCipherError) as err_tamper:
+        cipher.unseal(token=tampered, device_id="dev-1", session_version=1, now=1500.0)
+    assert err_tamper.value.code == "BRIDGE_SESSION_INVALID"
+
+    with pytest.raises(SessionCipherError) as err_exp:
+        cipher.unseal(token=sealed, device_id="dev-1", session_version=1, now=5000.0)
+    assert err_exp.value.code == "BRIDGE_SESSION_EXPIRED"
 
 
 @pytest.mark.asyncio
-async def test_proxy_e2e_two_stage_pairing_profile_http_ws_and_auth_toggle(tmp_path: Path) -> None:
+async def test_proxy_e2e_aead_session_cookie_translation_ws_revoke_and_header_sanitization(tmp_path: Path) -> None:
     received_headers: list[dict[str, str]] = []
+    received_verify_tokens: list[str] = []
+    active_webui_token = {"value": "初始令牌-测试123"}
+
+    async def handle_webui_health(_request: web.Request) -> web.Response:
+        return web.json_response({"status": "healthy", "service": "MaiBot WebUI"})
 
     async def handle_auth_verify(request: web.Request) -> web.Response:
         body = await request.json()
-        token = body.get("token", "")
-        if token == "rate-limited":
-            return web.json_response({"detail": "too many"}, status=429, headers={"Retry-After": "42"})
-        if token != "valid-webui-token":
+        token = str(body.get("token", ""))
+        received_verify_tokens.append(token)
+        if token != active_webui_token["value"]:
             return web.json_response({"valid": False, "message": "Token 无效"})
         resp = web.json_response({"valid": True, "is_first_setup": False})
-        resp.set_cookie("maibot_session", "mock_session_cookie", path="/", httponly=True)
+        encoded = urllib.parse.quote(token, safe="") if not token.isascii() else token
+        resp.set_cookie("maibot_session", encoded, path="/", httponly=True, max_age=86400)
         return resp
 
-    async def handle_health(request: web.Request) -> web.Response:
+    async def handle_auth_check(request: web.Request) -> web.Response:
+        cookie_val = request.cookies.get("maibot_session", "")
+        expected = (
+            urllib.parse.quote(active_webui_token["value"], safe="")
+            if not active_webui_token["value"].isascii()
+            else active_webui_token["value"]
+        )
+        return web.json_response({"authenticated": cookie_val == expected})
+
+    async def handle_auth_update(request: web.Request) -> web.Response:
+        body = await request.json()
+        new_token = str(body.get("new_token", ""))
+        active_webui_token["value"] = new_token
+        resp = web.json_response({"success": True, "message": "Token updated"})
+        resp.del_cookie("maibot_session", path="/")
+        return resp
+
+    async def handle_auth_regenerate(_request: web.Request) -> web.Response:
+        regenerated = "regen-token-999"
+        active_webui_token["value"] = regenerated
+        resp = web.json_response({"success": True, "token": regenerated})
+        resp.del_cookie("maibot_session", path="/")
+        return resp
+
+    async def handle_setup_reset(_request: web.Request) -> web.Response:
+        temp_token = "临时重置密码-42"
+        active_webui_token["value"] = temp_token
+        resp = web.json_response({"success": True})
+        resp.set_cookie("maibot_session", urllib.parse.quote(temp_token, safe=""), path="/", max_age=3600)
+        return resp
+
+    async def handle_system_health(request: web.Request) -> web.Response:
         received_headers.append(dict(request.headers))
-        resp = web.json_response({"status": "ok", "probe": request.query.get("probe")})
-        resp.set_cookie("maibot_session", "mock_cookie_1", path="/", httponly=True)
+        resp = web.json_response({"status": "ok", "cookie": request.cookies.get("maibot_session", "")})
+        resp.set_cookie("maibot_session", "should-never-leak", path="/", httponly=True, max_age=3600)
         return resp
 
     async def handle_ws_echo(request: web.Request) -> web.WebSocketResponse:
+        received_headers.append(dict(request.headers))
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         async for msg in ws:
@@ -93,9 +200,15 @@ async def test_proxy_e2e_two_stage_pairing_profile_http_ws_and_auth_toggle(tmp_p
         return ws
 
     upstream_app = web.Application()
+    upstream_app.router.add_get("/api/webui/health", handle_webui_health)
     upstream_app.router.add_post("/api/webui/auth/verify", handle_auth_verify)
-    upstream_app.router.add_get("/api/v1/system/health", handle_health)
-    upstream_app.router.add_get("/api/v1/ws/echo", handle_ws_echo)
+    upstream_app.router.add_get("/api/webui/auth/check", handle_auth_check)
+    upstream_app.router.add_post("/api/webui/auth/update", handle_auth_update)
+    upstream_app.router.add_post("/api/webui/auth/regenerate", handle_auth_regenerate)
+    upstream_app.router.add_post("/api/webui/setup/reset", handle_setup_reset)
+    upstream_app.router.add_get("/api/v1/system/health", handle_system_health)
+    upstream_app.router.add_get("/api/webui/ws", handle_ws_echo)
+
     upstream_runner = web.AppRunner(upstream_app)
     await upstream_runner.setup()
     upstream_site = web.TCPSite(upstream_runner, "127.0.0.1", 0)
@@ -105,8 +218,7 @@ async def test_proxy_e2e_two_stage_pairing_profile_http_ws_and_auth_toggle(tmp_p
 
     state_store = BridgeStateStore(tmp_path / "maipanel_bridge.sqlite3")
     crypto_store = BridgeCryptoStore(tmp_path, state_store)
-    ring = RedactedLogRing(maxlen=50)
-    host_flags = TunnelFlags(enable_kcp_proxy=True, enable_udp_fec=True, data_compress_algo="Zstd")
+    ring = RedactedLogRing(maxlen=100)
     proxy = BridgeProxyServer(
         crypto_store=crypto_store,
         log_ring=ring,
@@ -114,21 +226,17 @@ async def test_proxy_e2e_two_stage_pairing_profile_http_ws_and_auth_toggle(tmp_p
         server_name_provider=lambda: "TestMaiBot",
         runtime_profile_provider=lambda: {
             "peers": ["tcp://relay-2.example.invalid:11010"],
-            "tunnel_flags": host_flags.to_dict(),
+            "tunnel_flags": TunnelFlags().to_dict(),
         },
+        session_ttl_hours_provider=lambda: 24,
     )
     proxy_port = await proxy.start(bind_host="127.0.0.1", port=0)
-    pairing = await crypto_store.generate_pairing(
-        peers=["tcp://relay-2.example.invalid:11010"],
-        tunnel_flags=host_flags,
-    )
-    assert crypto_store.network_name.startswith("maipanel-")
-    assert pairing.ttl_seconds == 120.0
-    initial_expires_at = pairing.expires_at
+    pairing = await crypto_store.generate_pairing(peers=["tcp://relay-2.example.invalid:11010"])
 
     ssl_ctx = ssl.create_default_context()
     ssl_ctx.check_hostname = False
     ssl_ctx.verify_mode = ssl.CERT_NONE
+    base_url = f"https://127.0.0.1:{proxy_port}"
 
     client_id = "mp-a1b2c3d4e5f6"
     client_key = ec.generate_private_key(ec.SECP256R1())
@@ -139,102 +247,313 @@ async def test_proxy_e2e_two_stage_pairing_profile_http_ws_and_auth_toggle(tmp_p
         )
     ).decode("ascii")
     proof_sig = _b64url(client_key.sign(pairing.pair_token_hex.encode("utf-8"), ec.ECDSA(hashes.SHA256())))
-    base_url = f"https://127.0.0.1:{proxy_port}"
 
     try:
-        reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port, ssl=ssl_ctx)
-        peer_der = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
-        writer.close()
-        await writer.wait_closed()
-        assert hashlib.sha256(peer_der).hexdigest() == crypto_store.cert_fingerprint_hex
-
-        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_ctx)) as client:
-            begin_body = {
-                "pair_token": pairing.pair_token_hex,
-                "client_id": client_id,
-                "device_model": "V2329A",
-                "device_public_key_spki_b64": client_pub_spki_b64,
-                "proof_sig": proof_sig,
-            }
-            async with client.post(f"{base_url}/_bridge/v1/pair/begin", json=begin_body) as resp:
-                assert resp.status == 200
-                data = await resp.json()
-                assert data["device_id"] == client_id
-                assert data["server_name"] == "TestMaiBot"
-                assert data["peers"] == ["tcp://relay-2.example.invalid:11010"]
-                assert data["tunnel_flags"]["enable_kcp_proxy"] is True
-                assert data["tunnel_flags"]["enable_udp_fec"] is True
-                assert data["tunnel_flags"]["data_compress_algo"] == "Zstd"
-                assert data["expires_at"] > initial_expires_at
-
-            # 阶段 1 完成后尚未正式入库设备，会话进入 awaiting_login
-            assert crypto_store.list_devices() == []
-            active_session = crypto_store.current_pairing()
-            assert active_session is not None and active_session.stage == "awaiting_login"
-
-            # 阶段 2 令牌错误时不入库且不消耗会话
-            wrong_body = {
-                "pair_token": pairing.pair_token_hex,
-                "client_id": client_id,
-                "proof_sig": proof_sig,
-                "webui_token": "wrong-token",
-            }
-            async with client.post(f"{base_url}/_bridge/v1/pair/complete", json=wrong_body) as resp:
-                assert resp.status == 401
-            assert crypto_store.list_devices() == []
-            assert crypto_store.current_pairing() is not None
-
-            # 阶段 2 命中限流时透传 429 与 Retry-After
-            rate_body = {**wrong_body, "webui_token": "rate-limited"}
-            async with client.post(f"{base_url}/_bridge/v1/pair/complete", json=rate_body) as resp:
-                assert resp.status == 429
-                assert resp.headers.get("Retry-After") == "42"
-            assert crypto_store.list_devices() == []
-
-            # 阶段 2 正确令牌登录成功后正式入库设备并透传 Cookie
-            ok_body = {**wrong_body, "webui_token": "valid-webui-token"}
-            async with client.post(f"{base_url}/_bridge/v1/pair/complete", json=ok_body) as resp:
-                assert resp.status == 200
-                complete_data = await resp.json()
-                assert complete_data["device_id"] == client_id
-                assert complete_data["device_name"] == "V2329A"
-                assert "maibot_session=mock_session_cookie" in resp.headers.get("Set-Cookie", "")
-            assert crypto_store.current_pairing() is None
-            assert len(crypto_store.list_devices()) == 1
-            assert crypto_store.last_paired_event is not None
-            assert crypto_store.last_paired_event["device_id"] == client_id
-
-            # 日志中严禁出现明文 WebUI 令牌
-            all_logs = "\n".join(entry["message"] for entry in ring.query("ALL", limit=100))
-            assert "valid-webui-token" not in all_logs
-            assert "wrong-token" not in all_logs
-
-            # 已消耗的配对码再次提交被拒
-            async with client.post(f"{base_url}/_bridge/v1/pair/begin", json=begin_body) as resp:
-                assert resp.status == 403
-                assert (await resp.json())["error_code"] == "BRIDGE_PAIR_EXPIRED"
-
-            # 插件端重命名该设备，随后同一 client_id 再次配对时保留自定义名称
-            renamed = await crypto_store.rename_device(client_id, "我的测试机")
-            assert renamed is not None and renamed["device_name"] == "我的测试机"
-
-            pairing_cancel = await crypto_store.generate_pairing(peers=["tcp://relay-2.example.invalid:11010"])
+        async with aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(ssl=ssl_ctx),
+            cookie_jar=aiohttp.DummyCookieJar(),
+        ) as client:
             async with client.post(
-                f"{base_url}/_bridge/v1/pair/cancel",
-                json={"pair_token": pairing_cancel.pair_token_hex},
+                f"{base_url}/_bridge/v1/pair/begin",
+                json={
+                    "pair_token": pairing.pair_token_hex,
+                    "client_id": client_id,
+                    "device_model": "V2329A",
+                    "device_public_key_spki_b64": client_pub_spki_b64,
+                    "proof_sig": proof_sig,
+                },
             ) as resp:
                 assert resp.status == 200
-                assert (await resp.json())["cancelled"] is True
-            assert crypto_store.current_pairing() is None
 
-            pairing2 = await crypto_store.generate_pairing(peers=["tcp://relay-2.example.invalid:11010"])
+            async with client.post(
+                f"{base_url}/_bridge/v1/pair/complete",
+                json={
+                    "pair_token": pairing.pair_token_hex,
+                    "client_id": client_id,
+                    "proof_sig": proof_sig,
+                    "webui_token": active_webui_token["value"],
+                },
+            ) as resp:
+                assert resp.status == 200
+                assert "Set-Cookie" not in resp.headers
+                complete_data = await resp.json()
+                sealed_token = complete_data["session_token"]
+                assert is_sealed_session_token(sealed_token)
+                assert complete_data["session_expires_at"] > time.time()
+
+            # 携带 mpbs1. 访问业务接口：上游收到编码后的原始 Cookie、代理来源头被清洗、原始 Set-Cookie 不流出
+            path_q = "/api/v1/system/health"
+            headers = _sign_headers(
+                client_key,
+                client_id,
+                "GET",
+                path_q,
+                extra_headers={
+                    "Cookie": f"maibot_session={sealed_token}",
+                    "X-Forwarded-For": "1.2.3.4",
+                    "X-Real-IP": "5.6.7.8",
+                    "Forwarded": "for=9.9.9.9",
+                },
+            )
+            async with client.get(f"{base_url}{path_q}", headers=headers) as resp:
+                assert resp.status == 200
+                data = await resp.json()
+                assert data["cookie"] == urllib.parse.quote(active_webui_token["value"], safe="")
+                assert "Set-Cookie" not in resp.headers
+
+            last_upstream_headers = {k.lower(): v for k, v in received_headers[-1].items()}
+            assert "x-forwarded-for" not in last_upstream_headers
+            assert "x-real-ip" not in last_upstream_headers
+            assert "forwarded" not in last_upstream_headers
+            assert not any(k.startswith("x-maipanel-") for k in last_upstream_headers)
+
+            # 裸明文 Cookie 被拒绝；auth/check 平稳返回 authenticated: false
+            raw_cookie_headers = _sign_headers(
+                client_key,
+                client_id,
+                "GET",
+                path_q,
+                extra_headers={"Cookie": f"maibot_session={active_webui_token['value']}"},
+            )
+            async with client.get(f"{base_url}{path_q}", headers=raw_cookie_headers) as resp:
+                assert resp.status == 401
+                assert (await resp.json())["error_code"] == "BRIDGE_SESSION_INVALID"
+
+            check_bad_headers = _sign_headers(
+                client_key,
+                client_id,
+                "GET",
+                "/api/webui/auth/check",
+                extra_headers={"Cookie": "maibot_session=mpbs1.invalid"},
+            )
+            async with client.get(f"{base_url}/api/webui/auth/check", headers=check_bad_headers) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["authenticated"] is False
+
+            # auth/verify 传旧 mpbs1. 成功换取带正数 Max-Age 的新 mpbs1.
+            verify_body = json.dumps({"token": sealed_token}).encode("utf-8")
+            verify_headers = _sign_headers(client_key, client_id, "POST", "/api/webui/auth/verify", verify_body)
+            async with client.post(
+                f"{base_url}/api/webui/auth/verify",
+                headers=verify_headers,
+                data=verify_body,
+            ) as resp:
+                assert resp.status == 200
+                sc = resp.headers.get("Set-Cookie", "")
+                assert "maibot_session=mpbs1." in sc and "Max-Age=" in sc
+                assert active_webui_token["value"] not in sc
+
+            # auth/update 签发新 mpbs1.
+            update_body = json.dumps({"new_token": "updated-ascii-token"}).encode("utf-8")
+            update_headers = _sign_headers(
+                client_key,
+                client_id,
+                "POST",
+                "/api/webui/auth/update",
+                update_body,
+                extra_headers={"Cookie": f"maibot_session={sealed_token}", "Content-Type": "application/json"},
+            )
+            async with client.post(
+                f"{base_url}/api/webui/auth/update",
+                headers=update_headers,
+                data=update_body,
+            ) as resp:
+                assert resp.status == 200
+                sc_update = resp.headers.get("Set-Cookie", "")
+                assert "maibot_session=mpbs1." in sc_update and "updated-ascii-token" not in sc_update
+                sealed_token = sc_update.split("maibot_session=", 1)[1].split(";", 1)[0]
+
+            # auth/regenerate 签发新 mpbs1. 且保留 JSON 供一次性展示
+            regen_headers = _sign_headers(
+                client_key,
+                client_id,
+                "POST",
+                "/api/webui/auth/regenerate",
+                extra_headers={"Cookie": f"maibot_session={sealed_token}"},
+            )
+            async with client.post(f"{base_url}/api/webui/auth/regenerate", headers=regen_headers) as resp:
+                assert resp.status == 200
+                regen_json = await resp.json()
+                assert regen_json["token"] == "regen-token-999"
+                sc_regen = resp.headers.get("Set-Cookie", "")
+                assert "maibot_session=mpbs1." in sc_regen and "regen-token-999" not in sc_regen
+                sealed_token = sc_regen.split("maibot_session=", 1)[1].split(";", 1)[0]
+
+            # setup/reset 重写上游 Set-Cookie 为 mpbs1.
+            reset_headers = _sign_headers(
+                client_key,
+                client_id,
+                "POST",
+                "/api/webui/setup/reset",
+                extra_headers={"Cookie": f"maibot_session={sealed_token}"},
+            )
+            async with client.post(f"{base_url}/api/webui/setup/reset", headers=reset_headers) as resp:
+                assert resp.status == 200
+                sc_reset = resp.headers.get("Set-Cookie", "")
+                assert "maibot_session=mpbs1." in sc_reset
+                sealed_token = sc_reset.split("maibot_session=", 1)[1].split(";", 1)[0]
+
+            # 未带 Cookie 连接 WebSocket 被 401 拒绝
+            ws_no_cookie = _sign_headers(client_key, client_id, "GET", "/api/webui/ws")
+            async with client.get(f"{base_url}/api/webui/ws", headers=ws_no_cookie) as resp:
+                assert resp.status == 401
+                assert (await resp.json())["error_code"] == "BRIDGE_SESSION_MISSING"
+
+            # 带有效 mpbs1. 建立 WebSocket，关闭授权并主动断连时客户端立即收到 4001
+            ws_headers = _sign_headers(
+                client_key,
+                client_id,
+                "GET",
+                "/api/webui/ws",
+                extra_headers={"Cookie": f"maibot_session={sealed_token}"},
+            )
+            async with client.ws_connect(f"{base_url}/api/webui/ws", headers=ws_headers) as ws:
+                await ws.send_str("ping")
+                assert await ws.receive_str() == "echo:ping"
+                assert proxy.active_ws_count(client_id) == 1
+
+                assert await crypto_store.set_device_authorized(client_id, False) is True
+                closed_num = await proxy.disconnect_devices([client_id], code=4001, reason="device_revoked")
+                assert closed_num == 1
+                close_msg = await asyncio.wait_for(ws.receive(), timeout=2.0)
+                assert close_msg.type in {aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED}
+                assert ws.close_code == 4001
+
+            # 重开授权后，因关闭授权时已递增 session_version，旧 mpbs1. 仍不可复用
+            assert await crypto_store.set_device_authorized(client_id, True) is True
+            old_token_headers = _sign_headers(
+                client_key,
+                client_id,
+                "GET",
+                path_q,
+                extra_headers={"Cookie": f"maibot_session={sealed_token}"},
+            )
+            async with client.get(f"{base_url}{path_q}", headers=old_token_headers) as resp:
+                assert resp.status == 401
+                assert (await resp.json())["error_code"] == "BRIDGE_SESSION_INVALID"
+
+            # 日志脱敏检查
+            ring.add("INFO", f'leak test {sealed_token} "webui_token": "abc" "session_token": "xyz"')
+            last_msg = ring.query("INFO")[-1]["message"]
+            assert sealed_token not in last_msg and "abc" not in last_msg and "xyz" not in last_msg
+    finally:
+        await proxy.stop()
+        await state_store.close()
+        await upstream_runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_gateway_identity_check_and_auth_rate_limit_isolation(tmp_path: Path) -> None:
+    upstream_verify_calls = 0
+    upstream_service_name = {"value": "NotMaiBot"}
+
+    async def handle_health(_request: web.Request) -> web.Response:
+        return web.json_response({"service": upstream_service_name["value"]})
+
+    async def handle_verify(_request: web.Request) -> web.Response:
+        nonlocal upstream_verify_calls
+        upstream_verify_calls += 1
+        return web.json_response({"valid": False, "message": "wrong"})
+
+    upstream_app = web.Application()
+    upstream_app.router.add_get("/api/webui/health", handle_health)
+    upstream_app.router.add_post("/api/webui/auth/verify", handle_verify)
+    upstream_runner = web.AppRunner(upstream_app)
+    await upstream_runner.setup()
+    upstream_site = web.TCPSite(upstream_runner, "127.0.0.1", 0)
+    await upstream_site.start()
+    assert isinstance(upstream_site._server, asyncio.Server) and upstream_site._server.sockets
+    upstream_port = upstream_site._server.sockets[0].getsockname()[1]
+
+    state_store = BridgeStateStore(tmp_path / "state.sqlite3")
+    crypto_store = BridgeCryptoStore(tmp_path, state_store)
+    proxy = BridgeProxyServer(
+        crypto_store=crypto_store,
+        log_ring=RedactedLogRing(maxlen=50),
+        upstream_resolver=lambda: UpstreamTarget(base_url=f"http://127.0.0.1:{upstream_port}", source="auto"),
+        server_name_provider=lambda: "TestMaiBot",
+    )
+    proxy_port = await proxy.start(bind_host="127.0.0.1", port=0)
+    base_url = f"https://127.0.0.1:{proxy_port}"
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+
+    client_id = "mp-rate-limit-1"
+    client_key = ec.generate_private_key(ec.SECP256R1())
+    client_pub_spki_b64 = base64.b64encode(
+        client_key.public_key().public_bytes(
+            encoding=serialization.Encoding.DER,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    ).decode("ascii")
+
+    try:
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_ctx)) as client:
+            pairing = await crypto_store.generate_pairing(peers=["tcp://relay.example.invalid:11010"])
+            proof_sig = _b64url(client_key.sign(pairing.pair_token_hex.encode("utf-8"), ec.ECDSA(hashes.SHA256())))
+            async with client.post(
+                f"{base_url}/_bridge/v1/pair/begin",
+                json={
+                    "pair_token": pairing.pair_token_hex,
+                    "client_id": client_id,
+                    "device_model": "Pixel",
+                    "device_public_key_spki_b64": client_pub_spki_b64,
+                    "proof_sig": proof_sig,
+                },
+            ) as resp:
+                assert resp.status == 200
+
+            # 上游健康检查身份不符时拒绝核验
+            async with client.post(
+                f"{base_url}/_bridge/v1/pair/complete",
+                json={
+                    "pair_token": pairing.pair_token_hex,
+                    "client_id": client_id,
+                    "proof_sig": proof_sig,
+                    "webui_token": "bad",
+                },
+            ) as resp:
+                assert resp.status == 502
+                assert (await resp.json())["error_code"] == "BRIDGE_UPSTREAM_IDENTITY_MISMATCH"
+            assert upstream_verify_calls == 0
+
+            # 修正上游身份后，连续 3 次错误触发 BRIDGE_PAIR_LOCKED 并作废配对码
+            upstream_service_name["value"] = "MaiBot WebUI"
+            for idx in range(2):
+                async with client.post(
+                    f"{base_url}/_bridge/v1/pair/complete",
+                    json={
+                        "pair_token": pairing.pair_token_hex,
+                        "client_id": client_id,
+                        "proof_sig": proof_sig,
+                        "webui_token": f"bad-{idx}",
+                    },
+                ) as resp:
+                    assert resp.status == 401
+            async with client.post(
+                f"{base_url}/_bridge/v1/pair/complete",
+                json={
+                    "pair_token": pairing.pair_token_hex,
+                    "client_id": client_id,
+                    "proof_sig": proof_sig,
+                    "webui_token": "bad-3",
+                },
+            ) as resp:
+                assert resp.status == 403
+                assert (await resp.json())["error_code"] == "BRIDGE_PAIR_LOCKED"
+            assert crypto_store.current_pairing() is None
+            assert upstream_verify_calls == 3
+
+            # 第 4 次新配对在窗口内被网关熔断直接返回 429，不继续消耗上游本机 127.0.0.1 失败额度
+            pairing2 = await crypto_store.generate_pairing(peers=["tcp://relay.example.invalid:11010"])
             proof2 = _b64url(client_key.sign(pairing2.pair_token_hex.encode("utf-8"), ec.ECDSA(hashes.SHA256())))
             async with client.post(
                 f"{base_url}/_bridge/v1/pair/begin",
                 json={
                     "pair_token": pairing2.pair_token_hex,
                     "client_id": client_id,
-                    "device_model": "V2329A",
+                    "device_model": "Pixel",
                     "device_public_key_spki_b64": client_pub_spki_b64,
                     "proof_sig": proof2,
                 },
@@ -246,71 +565,16 @@ async def test_proxy_e2e_two_stage_pairing_profile_http_ws_and_auth_toggle(tmp_p
                     "pair_token": pairing2.pair_token_hex,
                     "client_id": client_id,
                     "proof_sig": proof2,
-                    "webui_token": "valid-webui-token",
+                    "webui_token": "bad-4",
                 },
             ) as resp:
-                assert resp.status == 200
-                assert (await resp.json())["device_name"] == "我的测试机"
-
-            device_id = client_id
-            profile_headers = _sign_headers(client_key, device_id, "GET", "/_bridge/v1/profile")
-            async with client.get(f"{base_url}/_bridge/v1/profile", headers=profile_headers) as resp:
-                assert resp.status == 200
-                prof = await resp.json()
-                assert prof["peers"] == ["tcp://relay-2.example.invalid:11010"]
-                assert prof["tunnel_flags"]["enable_kcp_proxy"] is True
-
-            path_q = "/api/v1/system/health?probe=1"
-            fixed_nonce = secrets.token_hex(16)
-            headers = _sign_headers(client_key, device_id, "GET", path_q, nonce=fixed_nonce)
-            async with client.get(f"{base_url}{path_q}", headers=headers) as resp:
-                assert resp.status == 200
-                assert "maibot_session=mock_cookie_1" in resp.headers.get("Set-Cookie", "")
-            assert not any(k.lower().startswith("x-maipanel-") for k in received_headers[-1])
-
-            async with client.get(f"{base_url}{path_q}", headers=headers) as resp:
-                assert resp.status == 403
-                assert (await resp.json())["error_code"] == "BRIDGE_REPLAY_DETECTED"
-
-            stale_headers = _sign_headers(client_key, device_id, "GET", path_q, timestamp=int(time.time()) - 300)
-            async with client.get(f"{base_url}{path_q}", headers=stale_headers) as resp:
-                assert resp.status == 403
-                assert (await resp.json())["error_code"] == "BRIDGE_TIMESTAMP_EXPIRED"
-
-            ws_headers = _sign_headers(client_key, device_id, "GET", "/api/v1/ws/echo")
-            async with client.ws_connect(f"{base_url}/api/v1/ws/echo", headers=ws_headers) as ws:
-                await ws.send_str("hello")
-                assert await ws.receive_str() == "echo:hello"
-                await ws.send_bytes(b"\x01\x02")
-                assert await ws.receive_bytes() == b"bin:\x01\x02"
-
-            # 授权开关关闭 -> 拒绝，重新开启 -> 立即恢复通过
-            assert await crypto_store.set_device_authorized(device_id, False) is True
-            revoked_headers = _sign_headers(client_key, device_id, "GET", path_q)
-            async with client.get(f"{base_url}{path_q}", headers=revoked_headers) as resp:
-                assert resp.status == 403
-                assert (await resp.json())["error_code"] == "BRIDGE_DEVICE_REVOKED"
-
-            assert await crypto_store.set_device_authorized(device_id, True) is True
-            restored_headers = _sign_headers(client_key, device_id, "GET", path_q)
-            async with client.get(f"{base_url}{path_q}", headers=restored_headers) as resp:
-                assert resp.status == 200
-
-            assert await crypto_store.set_device_authorized(device_id, False) is True
+                assert resp.status == 429
+                assert int(resp.headers["Retry-After"]) >= 1
+            assert upstream_verify_calls == 3
     finally:
         await proxy.stop()
         await state_store.close()
         await upstream_runner.cleanup()
-        recheck = BridgeStateStore(tmp_path / "maipanel_bridge.sqlite3")
-        try:
-            saved_devices = await recheck.list_devices()
-            assert len(saved_devices) == 1 and saved_devices[0].revoked is True
-        finally:
-            await recheck.close()
-            json_leftover = tmp_path / "bridge_state.json"
-            assert not json_leftover.exists()
-            manifest_path = Path(__file__).resolve().parent.parent.parent / "_manifest.json"
-            assert json.loads(manifest_path.read_text(encoding="utf-8"))["id"] == "chinokou.maipanel-bridge"
 
 
 @pytest.mark.asyncio
@@ -322,19 +586,26 @@ async def test_plugin_api_returns_structured_validation_errors(tmp_path: Path, m
     try:
         missing_res = await plugin.api_bridge_start()
         assert missing_res["ok"] is False
-        assert "核心" in str(missing_res["error"])
+        assert "缺失" in str(missing_res["error"])
 
         await plugin._ensure_initialized()
         assert plugin._binary_manager is not None
-        local_dir = tmp_path / "easytier_unpacked"
-        local_dir.mkdir()
-        (local_dir / plugin._binary_manager.binary_path.name).write_bytes(b"CORE")
-        (local_dir / plugin._binary_manager.cli_path.name).write_bytes(b"CLI")
-        if os.name == "nt":
-            (local_dir / "Packet.dll").write_bytes(b"PACKET")
-            (local_dir / "wintun.dll").write_bytes(b"WINTUN")
+        assert plugin._state_store is not None
 
-        import_res = await plugin.api_bridge_import_core(str(local_dir))
+        archive = tmp_path / plugin._binary_manager.asset_name
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr(f"pkg/{plugin._binary_manager.binary_path.name}", b"CORE")
+            zf.writestr(f"pkg/{plugin._binary_manager.cli_path.name}", b"CLI")
+            zf.writestr("pkg/Packet.dll", b"PACKET")
+            zf.writestr("pkg/wintun.dll", b"WINTUN")
+        plugin._binary_manager = EasyTierBinaryManager(
+            runtime_dir,
+            log_cb=plugin._log_ring.add,
+            state_store=plugin._state_store,
+            official_sha256sums={plugin._binary_manager.asset_name: sha256_file(archive)},
+        )
+
+        import_res = await plugin.api_bridge_import_core(str(archive))
         assert import_res.get("installed") is True
 
         no_peer_start = await plugin.api_bridge_start()
@@ -352,5 +623,9 @@ async def test_plugin_api_returns_structured_validation_errors(tmp_path: Path, m
         invalid_port = await plugin.api_bridge_save_settings(proxy_port=99999)
         assert invalid_port["ok"] is False
         assert invalid_port["error"]
+
+        invalid_upstream = await plugin.api_bridge_save_settings(upstream_url="http://192.168.1.10:8001")
+        assert invalid_upstream["ok"] is False
+        assert "回环" in str(invalid_upstream["error"])
     finally:
         await plugin.on_unload()

@@ -44,11 +44,14 @@ class ActivePairingSession:
     pending_device_model: str = ""
     pending_public_key_spki_b64: str = ""
     pending_key_short: str = ""
+    failed_attempts: int = 0
     consumed: bool = False
 
 
 class PairingSessionManager:
     """管理一次性短期配对会话的创建、阶段流转、归属签名核验与作废。"""
+
+    MAX_COMPLETE_FAILURES = 3
 
     def __init__(self, *, pair_ttl_seconds: float = 120.0, login_extension_seconds: float = 300.0) -> None:
         self.pair_ttl_seconds = pair_ttl_seconds
@@ -185,8 +188,26 @@ class PairingSessionManager:
             raw_sig = base64.urlsafe_b64decode(padded_sig)
             public_key.verify(raw_sig, session.pair_token_hex.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
         except (ValueError, InvalidSignature):
+            locked, _ = self.record_complete_failure(pair_token)
+            if locked:
+                return None, ("BRIDGE_PAIR_LOCKED", "配对核验失败次数过多，配对码已作废，请重新扫码配对")
             return None, ("BRIDGE_PROOF_INVALID", "设备归属校验未通过")
         return session, None
+
+    def record_complete_failure(self, pair_token: str) -> tuple[bool, int]:
+        """递增当前配对会话的阶段 2 失败次数；达到上限时立刻作废会话。"""
+        session = self.current()
+        if session is None or session.stage != "awaiting_login":
+            return False, 0
+        if not secrets.compare_digest(pair_token.strip(), session.pair_token_hex):
+            return False, 0
+        session.failed_attempts += 1
+        attempts = session.failed_attempts
+        if attempts >= self.MAX_COMPLETE_FAILURES:
+            session.consumed = True
+            self._active_pairing = None
+            return True, attempts
+        return False, attempts
 
     def consume_for_finalization(self, pair_token: str) -> tuple[ActivePairingSession | None, tuple[str, str] | None]:
         """在阶段 2 令牌核验通过后消费并清除活跃配对会话。"""

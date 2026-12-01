@@ -39,6 +39,7 @@ class BridgeSettingsDict(TypedDict):
     nodes_poll_enabled: bool
     nodes_poll_interval_minutes: int
     nodes_api_url: str
+    session_ttl_hours: int
     tunnel_flags: TunnelFlagsDict
 
 
@@ -55,6 +56,7 @@ class DeviceSummaryDict(TypedDict):
     created_at: float
     last_seen_at: float
     revoked: bool
+    session_version: int
 
 
 class PairedDeviceEventDict(TypedDict):

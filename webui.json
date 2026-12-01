@@ -90,6 +90,7 @@
             "nodes_poll_enabled": { "type": "boolean" },
             "nodes_poll_interval_minutes": { "type": "integer", "minimum": 5, "maximum": 1440 },
             "nodes_api_url": { "type": "string", "max_length": 512 },
+            "session_ttl_hours": { "type": "integer", "minimum": 1, "maximum": 2160 },
             "tunnel_flags": {
               "type": "object",
               "properties": {
@@ -119,6 +120,13 @@
           "parameters": {
             "device_id": { "type": "string", "required": true, "max_length": 64 },
             "authorized": { "type": "boolean", "required": true }
+          }
+        },
+        "reset_device_session": {
+          "api": "bridge_reset_device_session",
+          "version": "1",
+          "parameters": {
+            "device_id": { "type": "string", "required": true, "max_length": 64 }
           }
         },
         "rename_device": {

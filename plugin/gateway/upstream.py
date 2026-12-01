@@ -48,6 +48,38 @@ def _is_loopback_allowed(allowed_ips: object) -> bool:
     return False
 
 
+def _is_loopback_hostname(hostname: str) -> bool:
+    cleaned = hostname.strip().lower()
+    if not cleaned:
+        return False
+    if cleaned == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return False
+    return addr.is_loopback
+
+
+def _normalize_override_url(raw_override: str) -> str:
+    raw = raw_override.strip()
+    parsed = urlsplit(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ValueError(f"自定义上游地址格式无效：{raw}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("自定义上游地址不允许包含用户名或密码")
+    if parsed.query or parsed.fragment:
+        raise ValueError("自定义上游地址不允许包含查询参数或锚点")
+    if parsed.path not in {"", "/"}:
+        raise ValueError("自定义上游地址仅允许指定协议、主机与端口，不允许包含路径")
+    hostname = parsed.hostname
+    if hostname is None or not _is_loopback_hostname(hostname):
+        raise ValueError(f"自定义上游地址仅允许本机回环地址（localhost、127.0.0.0/8 或 ::1）：{raw}")
+    # 校验端口范围合法性，非法端口由 urlsplit.port 直接抛出 ValueError。
+    _ = parsed.port
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
 def resolve_webui_upstream(
     http_host: object,
     http_port: object,
@@ -56,12 +88,10 @@ def resolve_webui_upstream(
     env: Mapping[str, str] | None = None,
 ) -> UpstreamTarget:
     """按 MaiBot 启动绑定规则动态推导本机 WebUI 上游地址。"""
-    override = (upstream_override or "").strip().rstrip("/")
+    override = (upstream_override or "").strip()
     if override:
-        parsed = urlsplit(override)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(f"自定义上游地址格式无效：{override}")
-        return UpstreamTarget(base_url=override, source="override", loopback_allowed=True)
+        normalized = _normalize_override_url(override)
+        return UpstreamTarget(base_url=normalized, source="override", loopback_allowed=True)
 
     env_map: Mapping[str, str] = env if env is not None else os.environ
     env_host = (env_map.get("HTTP_HOST") or env_map.get("WEBUI_HOST") or "").strip()
@@ -85,8 +115,11 @@ def resolve_webui_upstream(
         elif all(":" in h for h in hosts):
             chosen_host = "[::1]"
         else:
-            first = hosts[0]
-            chosen_host = f"[{first}]" if ":" in first and not first.startswith("[") else first
+            first = hosts[0].strip().strip("[]")
+            if _is_loopback_hostname(first):
+                chosen_host = f"[{first}]" if ":" in first else first
+            else:
+                chosen_host = "127.0.0.1"
 
     loopback_ok = _is_loopback_allowed(allowed_ips)
     warning = ""

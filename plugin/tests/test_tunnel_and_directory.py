@@ -196,6 +196,10 @@ def test_toml_flags_cli_telemetry_and_log_redaction() -> None:
         tunnel_flags=flags,
     )
     assert 'uri = "https://edge-a.example.invalid"' in toml_text
+    assert '"tcp://0.0.0.0:0"' in toml_text
+    assert '"udp://0.0.0.0:0"' in toml_text
+    assert '"quic://0.0.0.0:0"' in toml_text
+    assert '"ws://0.0.0.0:0"' in toml_text
     assert "no_tun = true" in toml_text
     assert "enable_encryption = true" in toml_text
     assert "private_mode = true" in toml_text
@@ -254,7 +258,18 @@ def test_toml_flags_cli_telemetry_and_log_redaction() -> None:
     assert telemetry["summary"]["connected_clients"] == 1
     assert telemetry["summary"]["p2p_clients"] == 1
 
-    ring = RedactedLogRing(maxlen=10)
+    ring = RedactedLogRing(maxlen=3)
     ring.add("INFO", 'network_secret = "topsecret" maibot_session=abc123 X-MaiPanel-Signature: sigxyz')
-    msg = ring.query("ALL")[0]["message"]
+    ring.add("ERROR", "fatal-error-1")
+    for idx in range(5):
+        ring.add("WARN", f"warn-flood-{idx}")
+    info_entries = ring.query("INFO")
+    error_entries = ring.query("ERROR")
+    warn_entries = ring.query("WARN")
+    all_entries = ring.query("ALL")
+    msg = info_entries[0]["message"]
     assert "topsecret" not in msg and "abc123" not in msg and "sigxyz" not in msg
+    assert len(info_entries) == 1
+    assert len(error_entries) == 1 and error_entries[0]["message"] == "fatal-error-1"
+    assert [entry["message"] for entry in warn_entries] == ["warn-flood-2", "warn-flood-3", "warn-flood-4"]
+    assert [entry["level"] for entry in all_entries] == ["INFO", "ERROR", "WARN", "WARN", "WARN"]
