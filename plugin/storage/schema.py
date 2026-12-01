@@ -1,113 +1,87 @@
-"""SQLite WAL 连接初始化、建表 DDL 脚本与表结构平滑迁移。"""
+"""SQLAlchemy SQLite WAL 引擎初始化与基于 PRAGMA user_version 的表结构迁移。"""
 
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
-SCHEMA_DDL_SCRIPT = """
-CREATE TABLE IF NOT EXISTS bridge_identity (
-    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-    net_id_hex TEXT NOT NULL,
-    net_secret_hex TEXT NOT NULL,
-    cert_overlay_host TEXT NOT NULL DEFAULT '',
-    cert_sni_host TEXT NOT NULL DEFAULT '',
-    updated_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS bridge_settings (
-    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-    service_enabled INTEGER NOT NULL DEFAULT 0,
-    overlay_ipv4 TEXT NOT NULL DEFAULT '10.168.126.1',
-    proxy_port INTEGER NOT NULL DEFAULT 18443,
-    sni_host TEXT NOT NULL DEFAULT 'bridge.maipanel.internal',
-    upstream_url TEXT NOT NULL DEFAULT '',
-    custom_mirror_url TEXT NOT NULL DEFAULT '',
-    log_level TEXT NOT NULL DEFAULT 'INFO',
-    nodes_poll_enabled INTEGER NOT NULL DEFAULT 1,
-    nodes_poll_interval_minutes INTEGER NOT NULL DEFAULT 15,
-    nodes_api_url TEXT NOT NULL DEFAULT 'https://ruixuan.online/uptime/easytierv2/api/nodes?page=1&per_page=100',
-    flag_default_protocol TEXT NOT NULL DEFAULT 'tcp',
-    flag_mtu INTEGER NOT NULL DEFAULT 1380,
-    flag_latency_first INTEGER NOT NULL DEFAULT 0,
-    flag_enable_ipv6 INTEGER NOT NULL DEFAULT 1,
-    flag_multi_thread INTEGER NOT NULL DEFAULT 1,
-    flag_enable_kcp_proxy INTEGER NOT NULL DEFAULT 0,
-    flag_enable_quic_proxy INTEGER NOT NULL DEFAULT 0,
-    flag_enable_udp_fec INTEGER NOT NULL DEFAULT 0,
-    flag_enable_udp_fec_kcp INTEGER NOT NULL DEFAULT 0,
-    flag_enable_udp_fec_quic INTEGER NOT NULL DEFAULT 0,
-    flag_data_compress_algo TEXT NOT NULL DEFAULT 'None',
-    flag_encryption_algorithm TEXT NOT NULL DEFAULT 'aes-gcm',
-    flag_disable_p2p INTEGER NOT NULL DEFAULT 0,
-    flag_disable_udp_hole_punching INTEGER NOT NULL DEFAULT 0,
-    flag_disable_tcp_hole_punching INTEGER NOT NULL DEFAULT 0,
-    flag_disable_sym_hole_punching INTEGER NOT NULL DEFAULT 0,
-    updated_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS authorized_devices (
-    device_id TEXT PRIMARY KEY,
-    device_name TEXT NOT NULL,
-    public_key_spki_b64 TEXT NOT NULL,
-    created_at REAL NOT NULL,
-    last_seen_at REAL NOT NULL,
-    revoked INTEGER NOT NULL DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS authorized_devices_created_idx
-    ON authorized_devices (created_at DESC);
-CREATE TABLE IF NOT EXISTS configured_peers (
-    address TEXT PRIMARY KEY,
-    source TEXT NOT NULL CHECK (source IN ('public', 'custom')),
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    updated_at REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS configured_peers_source_order_idx
-    ON configured_peers (source, sort_order ASC);
-CREATE TABLE IF NOT EXISTS public_nodes (
-    address TEXT PRIMARY KEY,
-    node_id INTEGER NOT NULL DEFAULT 0,
-    name TEXT NOT NULL,
-    version TEXT NOT NULL DEFAULT '',
-    description TEXT NOT NULL DEFAULT '',
-    allow_relay INTEGER NOT NULL DEFAULT 0,
-    is_online INTEGER NOT NULL DEFAULT 1,
-    load_available INTEGER NOT NULL DEFAULT 0,
-    current_connections INTEGER NOT NULL DEFAULT 0,
-    max_connections INTEGER NOT NULL DEFAULT 0,
-    uptime_24h REAL,
-    uptime_30d REAL,
-    tags TEXT NOT NULL DEFAULT '',
-    secure_mode INTEGER NOT NULL DEFAULT 0,
-    original_index INTEGER NOT NULL DEFAULT 0,
-    response_time_ms INTEGER
-);
-CREATE INDEX IF NOT EXISTS public_nodes_order_idx
-    ON public_nodes (original_index ASC);
-CREATE TABLE IF NOT EXISTS public_node_sync_meta (
-    singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
-    source TEXT NOT NULL DEFAULT 'seed' CHECK (source IN ('seed', 'live')),
-    server_info TEXT NOT NULL DEFAULT '',
-    fetched_at REAL NOT NULL DEFAULT 0.0,
-    updated_at REAL NOT NULL
-);
-"""
+from sqlalchemy import URL, Connection, Engine, create_engine, event, inspect, text
+
+from .models import BridgeBase
+
+CURRENT_SCHEMA_VERSION = 1
 
 
-def initialize_database_connection(database_path: Path) -> sqlite3.Connection:
-    """打开 SQLite 数据库连接，启用 WAL 模式并初始化/迁移全部表结构。"""
+def _ensure_column(connection: Connection, table: str, column: str, definition: str) -> None:
+    inspector = inspect(connection)
+    existing_columns = {str(item["name"]) for item in inspector.get_columns(table)}
+    if column not in existing_columns:
+        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {definition}"))
+
+
+def _migrate_v0_to_v1(connection: Connection) -> None:
+    """新建或从无版本号旧库（v0）升级至 v1 完整表结构。"""
+    BridgeBase.metadata.create_all(bind=connection)
+    _ensure_column(connection, "public_nodes", "response_time_ms", "INTEGER")
+    _ensure_column(connection, "bridge_identity", "session_master_key_hex", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(connection, "bridge_settings", "session_ttl_hours", "INTEGER NOT NULL DEFAULT 168")
+    _ensure_column(connection, "authorized_devices", "session_version", "INTEGER NOT NULL DEFAULT 1")
+
+
+_MIGRATIONS: dict[int, Callable[[Connection], None]] = {
+    1: _migrate_v0_to_v1,
+}
+
+
+def get_schema_version(connection: Connection | sqlite3.Connection) -> int:
+    """读取当前 SQLite 数据库的 PRAGMA user_version。"""
+    if isinstance(connection, sqlite3.Connection):
+        row = connection.execute("PRAGMA user_version").fetchone()
+    else:
+        row = connection.execute(text("PRAGMA user_version")).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def _configure_sqlite_pragmas(dbapi_connection: object, _connection_record: object) -> None:
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+        finally:
+            cursor.close()
+
+
+def initialize_database_engine(database_path: Path) -> Engine:
+    """创建 SQLAlchemy SQLite 引擎，启用 WAL 并按 PRAGMA user_version 事务化迁移至最新版本。"""
     database_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(database_path, timeout=30.0, check_same_thread=False)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA synchronous=NORMAL")
-    connection.execute("PRAGMA busy_timeout=5000")
-    connection.execute("PRAGMA foreign_keys=ON")
-    connection.executescript(SCHEMA_DDL_SCRIPT)
+    url = URL.create("sqlite", database=str(database_path))
+    engine = create_engine(
+        url,
+        connect_args={"timeout": 30.0, "check_same_thread": False},
+    )
+    event.listen(engine, "connect", _configure_sqlite_pragmas)
+    try:
+        with engine.connect() as conn:
+            current_version = get_schema_version(conn)
+        if current_version > CURRENT_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"数据库架构版本 ({current_version}) 高于当前插件支持的版本 ({CURRENT_SCHEMA_VERSION})，请升级插件后重试"
+            )
 
-    cols = {str(row["name"]) for row in connection.execute("PRAGMA table_info(public_nodes)").fetchall()}
-    if "response_time_ms" not in cols:
-        connection.execute("ALTER TABLE public_nodes ADD COLUMN response_time_ms INTEGER")
-    connection.commit()
+        for next_version in range(current_version + 1, CURRENT_SCHEMA_VERSION + 1):
+            migrator = _MIGRATIONS[next_version]
+            with engine.begin() as conn:
+                migrator(conn)
+                conn.execute(text(f"PRAGMA user_version = {next_version}"))
+    except Exception:
+        engine.dispose()
+        raise
+
     try:
         os.chmod(database_path, 0o600)
     except OSError:
         pass
-    return connection
+    return engine

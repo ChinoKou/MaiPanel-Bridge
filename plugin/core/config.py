@@ -13,6 +13,7 @@ DEFAULT_REMOTE_PORT = 18443
 DEFAULT_SNI_HOST = "bridge.maipanel.internal"
 DEFAULT_PUBLIC_NODES_API_URL = "https://ruixuan.online/uptime/easytierv2/api/nodes?page=1&per_page=100"
 DEFAULT_POLL_INTERVAL_MINUTES = 15
+DEFAULT_SESSION_TTL_HOURS = 168
 LOCKED_POLL_RETRY_COUNT = 2
 LOCKED_POLL_RETRY_DELAY_SECONDS = 30
 
@@ -125,6 +126,7 @@ class BridgeSettings(BaseModel):
     nodes_poll_enabled: bool = True
     nodes_poll_interval_minutes: int = PydanticField(default=DEFAULT_POLL_INTERVAL_MINUTES, ge=5, le=1440)
     nodes_api_url: str = DEFAULT_PUBLIC_NODES_API_URL
+    session_ttl_hours: int = PydanticField(default=DEFAULT_SESSION_TTL_HOURS, ge=1, le=2160)
     tunnel_flags: TunnelFlags = PydanticField(default_factory=TunnelFlags)
 
     @model_validator(mode="after")
@@ -148,6 +150,7 @@ class BridgeSettings(BaseModel):
             "nodes_poll_enabled": self.nodes_poll_enabled,
             "nodes_poll_interval_minutes": self.nodes_poll_interval_minutes,
             "nodes_api_url": self.nodes_api_url,
+            "session_ttl_hours": self.session_ttl_hours,
             "tunnel_flags": self.tunnel_flags.to_dict(),
         }
 

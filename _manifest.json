@@ -38,6 +38,11 @@
       "type": "python_package",
       "name": "pydantic",
       "version_spec": ">=2.11.7"
+    },
+    {
+      "type": "python_package",
+      "name": "sqlalchemy",
+      "version_spec": ">=2.0.40"
     }
   ],
   "display": {
