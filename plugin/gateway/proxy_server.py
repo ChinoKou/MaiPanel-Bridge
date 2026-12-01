@@ -5,7 +5,7 @@ import json
 import ssl
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
 
 import aiohttp
@@ -100,7 +100,19 @@ class _ActiveWsSession:
     device_id: str
     client_ws: web.WebSocketResponse
     upstream_ws: aiohttp.ClientWebSocketResponse
+    close_event: asyncio.Event = field(default_factory=asyncio.Event)
+    close_code: int = 4001
+    close_reason: str = "device_revoked"
     expiry_task: asyncio.Task[None] | None = None
+
+    def request_close(self, *, code: int, reason: str) -> bool:
+        """向转发协程发出关闭信号，避免跨协程并发调用 receive/close 冲突。"""
+        if self.close_event.is_set() or self.client_ws.closed:
+            return False
+        self.close_code = code
+        self.close_reason = reason
+        self.close_event.set()
+        return True
 
 
 def _default_runtime_profile() -> RuntimeBridgeProfileDict:
@@ -163,7 +175,7 @@ async def probe_upstream_identity(
 
 
 def _parse_request_cookies(cookie_headers: Iterable[str]) -> tuple[str | None, list[tuple[str, str]]]:
-    """使用标准库 SimpleCookie 解析请求 Cookie，分离 maibot_session 与其余 Cookie。"""
+    """解析请求 Cookie，分离 maibot_session 与其余 Cookie，防止非法字符绕过会话校验。"""
     session_value: str | None = None
     other_cookies: list[tuple[str, str]] = []
     for raw_header in cookie_headers:
@@ -171,12 +183,19 @@ def _parse_request_cookies(cookie_headers: Iterable[str]) -> tuple[str | None, l
         try:
             jar.load(raw_header)
         except CookieError:
-            continue
+            jar = SimpleCookie()
+        found_session_in_jar = False
         for name, morsel in jar.items():
             if name == _SESSION_COOKIE_NAME:
                 session_value = morsel.value
+                found_session_in_jar = True
             else:
                 other_cookies.append((name, morsel.value))
+        if not found_session_in_jar:
+            for segment in raw_header.split(";"):
+                name, sep, value = segment.partition("=")
+                if sep and name.strip() == _SESSION_COOKIE_NAME:
+                    session_value = value.strip()
     return session_value, other_cookies
 
 
@@ -217,7 +236,11 @@ def _is_maibot_session_set_cookie(header_value: str) -> bool:
         jar.load(header_value)
     except CookieError:
         return _SESSION_COOKIE_NAME in header_value.lower()
-    return _SESSION_COOKIE_NAME in jar
+    if _SESSION_COOKIE_NAME in jar:
+        return True
+    first_pair = header_value.split(";", 1)[0]
+    name, sep, _ = first_pair.partition("=")
+    return bool(sep) and name.strip() == _SESSION_COOKIE_NAME
 
 
 def _format_sealed_session_cookie(sealed_token: str, expires_at: int, *, now: float | None = None) -> str:
@@ -353,21 +376,13 @@ class BridgeProxyServer:
                 targets.extend(list(sessions))
 
         closed_count = 0
-        reason_bytes = reason.encode("utf-8")
         for ws_session in targets:
             if ws_session.expiry_task is not None and not ws_session.expiry_task.done():
                 ws_session.expiry_task.cancel()
-            try:
-                if not ws_session.client_ws.closed:
-                    await ws_session.client_ws.close(code=code, message=reason_bytes)
-                    closed_count += 1
-            except Exception:
-                pass
-            try:
-                if not ws_session.upstream_ws.closed:
-                    await ws_session.upstream_ws.close()
-            except Exception:
-                pass
+            if ws_session.request_close(code=code, reason=reason):
+                closed_count += 1
+        if closed_count > 0:
+            await asyncio.sleep(0)
         return closed_count
 
     async def _verify_upstream_identity(self, base_url: str) -> tuple[bool, str]:
@@ -979,16 +994,7 @@ class BridgeProxyServer:
         async def expire_guard() -> None:
             remaining = max(0.0, float(session_expires_at) - time.time())
             await asyncio.sleep(remaining)
-            try:
-                if not client_ws.closed:
-                    await client_ws.close(code=4001, message=b"session_expired")
-            except Exception:
-                pass
-            try:
-                if not upstream_ws.closed:
-                    await upstream_ws.close()
-            except Exception:
-                pass
+            active.request_close(code=4001, reason="session_expired")
 
         active.expiry_task = asyncio.create_task(expire_guard())
 
@@ -1018,10 +1024,13 @@ class BridgeProxyServer:
 
         t1 = asyncio.create_task(client_to_upstream())
         t2 = asyncio.create_task(upstream_to_client())
+        t_close = asyncio.create_task(active.close_event.wait())
         try:
-            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            done, pending = await asyncio.wait({t1, t2, t_close}, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
             for task in done:
                 if not task.cancelled():
                     task.exception()
@@ -1033,10 +1042,16 @@ class BridgeProxyServer:
                 bucket.discard(active)
                 if not bucket:
                     self._active_ws.pop(device_id, None)
+            if not client_ws.closed:
+                if active.close_event.is_set():
+                    await client_ws.close(
+                        code=active.close_code,
+                        message=active.close_reason.encode("utf-8"),
+                    )
+                else:
+                    await client_ws.close()
             if not upstream_ws.closed:
                 await upstream_ws.close()
-            if not client_ws.closed:
-                await client_ws.close()
         return client_ws
 
     @staticmethod
@@ -1044,11 +1059,17 @@ class BridgeProxyServer:
         raw_headers: Iterable[tuple[str, str]],
         response: web.StreamResponse,
     ) -> None:
+        is_buffered_response = isinstance(response, web.Response)
         for key, value in raw_headers:
             low = key.lower()
             if low in _HOP_BY_HOP_HEADERS:
                 continue
+            if is_buffered_response and low == "content-length":
+                continue
             if low == "set-cookie" and _is_maibot_session_set_cookie(value):
+                continue
+            if low == "content-type":
+                response.headers["Content-Type"] = value
                 continue
             response.headers.add(key, value)
 

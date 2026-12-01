@@ -138,6 +138,8 @@ class SessionCipher:
             raw = base64.urlsafe_b64decode(padded.encode("ascii"))
         except (ValueError, UnicodeEncodeError) as exc:
             raise SessionCipherError("BRIDGE_SESSION_INVALID", "设备会话凭证解码失败") from exc
+        if base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != body_b64:
+            raise SessionCipherError("BRIDGE_SESSION_INVALID", "设备会话凭证编码不规范")
 
         if len(raw) < _NONCE_BYTES + _GCM_TAG_BYTES:
             raise SessionCipherError("BRIDGE_SESSION_INVALID", "设备会话凭证长度不足")
