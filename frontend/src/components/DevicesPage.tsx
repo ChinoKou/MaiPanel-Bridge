@@ -1,4 +1,4 @@
-import { Check, Minus, Pencil, Smartphone, Trash2, X } from "lucide-react";
+import { Check, KeyRound, Minus, Pencil, Smartphone, Trash2, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 
@@ -9,6 +9,7 @@ interface DevicesPageProps {
   devices: DeviceSummary[];
   freshlyPairedDeviceId: string;
   onSetAuthorized: (deviceId: string, authorized: boolean) => void;
+  onResetSession: (deviceId: string) => void;
   onRename: (deviceId: string, deviceName: string) => void;
   onRemoveDevices: (deviceIds: string[]) => void;
 }
@@ -17,6 +18,7 @@ export function DevicesPage({
   devices,
   freshlyPairedDeviceId,
   onSetAuthorized,
+  onResetSession,
   onRename,
   onRemoveDevices,
 }: DevicesPageProps) {
@@ -77,7 +79,7 @@ export function DevicesPage({
             已授权 MaiPanel 设备（已授权 {activeCount} / 总计 {devices.length}）
           </h2>
           <p className="mt-1 mb-0 text-xs" style={{ color: "var(--mpb-muted)" }}>
-            设备名称由插件端统一管理；关闭授权开关会立即拦截该设备的隧道请求，重新开启即可恢复。
+            设备名称由插件端统一管理；关闭授权、重置会话或删除设备会立即使旧会话凭证失效并断开在线连接。
           </p>
         </div>
 
@@ -288,6 +290,7 @@ export function DevicesPage({
                     >
                       <span>ID：{dev.device_id}</span>
                       <span>公钥指纹：{dev.public_key_short}</span>
+                      <span>会话版本：v{dev.session_version}</span>
                     </div>
                     <div
                       className="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11.5px]"
@@ -325,6 +328,22 @@ export function DevicesPage({
                       />
                     </span>
                   </label>
+
+                  <button
+                    type="button"
+                    onClick={() => onResetSession(dev.device_id)}
+                    title="使当前会话失效并断开在线连接，手机端需重新输入访问令牌"
+                    aria-label={`重置设备 ${dev.device_name} 的会话`}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition active:scale-95"
+                    style={{
+                      background: "var(--mpb-card)",
+                      borderColor: "var(--mpb-border)",
+                      color: "var(--mpb-fg)",
+                    }}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    <span>重置会话</span>
+                  </button>
 
                   <button
                     type="button"

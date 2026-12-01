@@ -22,6 +22,7 @@ const DEFAULT_PAGE_BASE = {
   proxy_port: 18443,
   sni_host: "bridge.maipanel.internal",
   upstream_url: "",
+  session_ttl_hours: 168,
 } as const;
 
 const DEFAULT_FLAGS: TunnelFlags = {
@@ -42,6 +43,37 @@ const DEFAULT_FLAGS: TunnelFlags = {
   disable_tcp_hole_punching: false,
   disable_sym_hole_punching: false,
 };
+
+interface FieldHelpTipProps {
+  label: string;
+  help: string;
+}
+
+function FieldHelpTip({ label, help }: FieldHelpTipProps) {
+  return (
+    <span className="group relative inline-flex items-center">
+      <button
+        type="button"
+        aria-label={`${label}说明`}
+        className="inline-flex h-4.5 w-4.5 cursor-help items-center justify-center rounded-full opacity-55 transition hover:opacity-100 focus:opacity-100 focus:outline-none"
+        style={{ color: "var(--mpb-muted)" }}
+      >
+        <HelpCircle className="h-3.5 w-3.5" />
+      </button>
+      <span
+        role="tooltip"
+        className="pointer-events-none invisible absolute bottom-full left-1/2 z-30 mb-2 w-60 -translate-x-1/2 rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed font-normal opacity-0 shadow-md transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100"
+        style={{
+          background: "var(--mpb-card)",
+          borderColor: "var(--mpb-border)",
+          color: "var(--mpb-fg)",
+        }}
+      >
+        {help}
+      </span>
+    </span>
+  );
+}
 
 interface FlagCheckboxItemProps {
   label: string;
@@ -81,27 +113,7 @@ function FlagCheckboxItem({ label, help, checked, onChange }: FlagCheckboxItemPr
         <span>{label}</span>
       </label>
 
-      <span className="group relative inline-flex items-center">
-        <button
-          type="button"
-          aria-label={`${label}说明`}
-          className="inline-flex h-4.5 w-4.5 cursor-help items-center justify-center rounded-full opacity-55 transition hover:opacity-100 focus:opacity-100 focus:outline-none"
-          style={{ color: "var(--mpb-muted)" }}
-        >
-          <HelpCircle className="h-3.5 w-3.5" />
-        </button>
-        <span
-          role="tooltip"
-          className="pointer-events-none invisible absolute bottom-full left-1/2 z-30 mb-2 w-60 -translate-x-1/2 rounded-lg border px-2.5 py-2 text-[11.5px] leading-relaxed font-normal opacity-0 shadow-md transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100"
-          style={{
-            background: "var(--mpb-card)",
-            borderColor: "var(--mpb-border)",
-            color: "var(--mpb-fg)",
-          }}
-        >
-          {help}
-        </span>
-      </span>
+      <FieldHelpTip label={label} help={help} />
     </div>
   );
 }
@@ -128,11 +140,14 @@ export function TunnelSettingsPage({
   const dirty = draft !== null && JSON.stringify(draft) !== JSON.stringify(settings);
   const anyFec = flags.enable_udp_fec || flags.enable_udp_fec_kcp || flags.enable_udp_fec_quic;
   const mtuInvalid = flags.mtu < (anyFec ? 640 : 576) || flags.mtu > 65535;
+  const sessionTtlInvalid = current.session_ttl_hours < 1 || current.session_ttl_hours > 2160;
+  const formInvalid = mtuInvalid || sessionTtlInvalid;
   const isDefaultConfig =
     current.overlay_ipv4 === DEFAULT_PAGE_BASE.overlay_ipv4 &&
     current.proxy_port === DEFAULT_PAGE_BASE.proxy_port &&
     current.sni_host === DEFAULT_PAGE_BASE.sni_host &&
     current.upstream_url === DEFAULT_PAGE_BASE.upstream_url &&
+    current.session_ttl_hours === DEFAULT_PAGE_BASE.session_ttl_hours &&
     JSON.stringify(flags) === JSON.stringify(DEFAULT_FLAGS);
 
   const patchSettings = (patch: Partial<BridgeSettings>) => {
@@ -152,7 +167,7 @@ export function TunnelSettingsPage({
   };
 
   const handleSave = (restartAfter: boolean) => {
-    if (mtuInvalid) return;
+    if (formInvalid) return;
     onSaveSettings(current, restartAfter);
     setDraft(null);
   };
@@ -203,7 +218,7 @@ export function TunnelSettingsPage({
 
           <button
             type="button"
-            disabled={!dirty || saving || restarting || mtuInvalid}
+            disabled={!dirty || saving || restarting || formInvalid}
             onClick={() => handleSave(false)}
             className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border px-3.5 text-[13px] font-semibold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
             style={{
@@ -219,7 +234,7 @@ export function TunnelSettingsPage({
           {running ? (
             <button
               type="button"
-              disabled={!dirty || saving || restarting || mtuInvalid}
+              disabled={!dirty || saving || restarting || formInvalid}
               onClick={() => handleSave(true)}
               className="inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
               style={{
@@ -251,7 +266,7 @@ export function TunnelSettingsPage({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
           <label className="flex flex-col gap-1.5 text-xs">
             <span className="font-semibold">虚拟IPv4地址</span>
             <input
@@ -299,13 +314,24 @@ export function TunnelSettingsPage({
               }}
             />
           </label>
+        </div>
 
-          <label className="flex flex-col gap-1.5 text-xs">
-            <span className="font-semibold">WebUI 上游地址</span>
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          <div className="flex flex-col gap-1.5 text-xs">
+            <div className="flex items-center gap-1">
+              <label htmlFor="mpb-upstream-url" className="font-semibold">
+                WebUI 上游地址
+              </label>
+              <FieldHelpTip
+                label="WebUI 上游地址"
+                help="留空时自动读取本机 MaiBot WebUI；手动填写时仅支持本机地址，保存前会确认服务可连通。"
+              />
+            </div>
             <input
+              id="mpb-upstream-url"
               value={current.upstream_url}
               onChange={(ev) => patchSettings({ upstream_url: ev.target.value })}
-              placeholder="留空自动读取 MaiBot WebUI 地址"
+              placeholder="留空自动读取，例如 http://127.0.0.1:8001"
               className="h-9 rounded-lg border px-2.5 font-mono text-[12.5px] outline-none"
               style={{
                 background: "var(--mpb-card-soft)",
@@ -313,8 +339,51 @@ export function TunnelSettingsPage({
                 color: "var(--mpb-fg)",
               }}
             />
-          </label>
+          </div>
+
+          <div className="flex flex-col gap-1.5 text-xs">
+            <div className="flex items-center gap-1">
+              <label htmlFor="mpb-session-ttl-hours" className="font-semibold">
+                设备会话有效期（小时，默认 168）
+              </label>
+              <FieldHelpTip
+                label="设备会话有效期"
+                help="允许范围 1～2160 小时（默认 168 小时，即 7 天），到期后手机端需重新登录。"
+              />
+            </div>
+            <input
+              id="mpb-session-ttl-hours"
+              type="number"
+              min={1}
+              max={2160}
+              value={current.session_ttl_hours}
+              onChange={(ev) => {
+                const parsed = Number.parseInt(ev.target.value, 10);
+                patchSettings({ session_ttl_hours: Number.isFinite(parsed) ? parsed : 168 });
+              }}
+              className="h-9 rounded-lg border px-2.5 font-mono text-[12.5px] outline-none"
+              style={{
+                background: "var(--mpb-card-soft)",
+                borderColor: sessionTtlInvalid ? "var(--mpb-danger)" : "var(--mpb-border)",
+                color: "var(--mpb-fg)",
+              }}
+            />
+          </div>
         </div>
+
+        {sessionTtlInvalid ? (
+          <div
+            className="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs"
+            style={{
+              background: "var(--mpb-danger-soft)",
+              borderColor: "var(--mpb-danger-border)",
+              color: "var(--mpb-danger)",
+            }}
+          >
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>设备会话有效期必须介于 1 与 2160 小时之间（默认 168 小时）。</span>
+          </div>
+        ) : null}
       </section>
 
       {/* EasyTier 高级设置 */}

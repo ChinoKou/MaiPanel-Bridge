@@ -108,6 +108,11 @@ export const bridgeApi = {
       device_id: deviceId,
       authorized,
     }),
+  resetDeviceSession: (deviceId: string) =>
+    callAction<{ device_id: string; session_version: number; disconnected: number }>(
+      "reset_device_session",
+      { device_id: deviceId },
+    ),
   renameDevice: (deviceId: string, deviceName: string) =>
     callAction<DeviceSummary>("rename_device", {
       device_id: deviceId,

@@ -208,7 +208,11 @@ function ImportCoreDialog({
   const handleSubmit = () => {
     const cleaned = localPath.trim();
     if (!cleaned) {
-      setErrorText("请输入宿主机本地压缩包、解压目录或核心文件路径");
+      setErrorText("请输入宿主机本地官方 .zip 压缩包路径");
+      return;
+    }
+    if (!cleaned.toLowerCase().endsWith(".zip")) {
+      setErrorText("仅支持官方 .zip 压缩包文件，不支持目录或裸可执行文件");
       return;
     }
     onConfirm(cleaned);
@@ -252,7 +256,8 @@ function ImportCoreDialog({
                   <div>
                     <h3 className="m-0 text-[15px] font-bold">本地导入 EasyTier 核心</h3>
                     <p className="mt-1 mb-0 text-xs" style={{ color: "var(--mpb-muted)" }}>
-                      填写宿主机本地官方 .zip 压缩包、已解压目录或 easytier-core 文件路径。
+                      填写宿主机本地与当前平台匹配的 EasyTier 官方 .zip 压缩包路径，导入前会校验官方
+                      SHA-256 摘要。
                     </p>
                   </div>
                   <button
@@ -351,8 +356,8 @@ export function CoreAndLogsPage({
   return (
     <div className="flex flex-col divide-y" style={{ borderColor: "var(--mpb-border)" }}>
       <section className="flex flex-col gap-3.5 p-5" style={{ borderColor: "var(--mpb-border)" }}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
+        <div className="flex items-start justify-between gap-4 max-md:flex-col">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="m-0 text-[15px] font-bold">EasyTier 核心（{versionLabel}）</h2>
 
@@ -427,7 +432,7 @@ export function CoreAndLogsPage({
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => setImportDialogOpen(true)}

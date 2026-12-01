@@ -547,7 +547,25 @@ export function App() {
   const handleSetDeviceAuthorized = async (deviceId: string, authorized: boolean) => {
     try {
       await bridgeApi.setDeviceAuthorized(deviceId, authorized);
-      showToast(authorized ? "已开启该设备的隧道授权" : "已关闭该设备的隧道授权", "ok");
+      showToast(
+        authorized ? "已开启该设备的隧道授权" : "已关闭该设备的隧道授权并断开在线连接",
+        "ok",
+      );
+      await syncOverview(true);
+    } catch (error) {
+      showToast(extractErrorMessage(error), "err");
+    }
+  };
+
+  const handleResetDeviceSession = async (deviceId: string) => {
+    try {
+      const res = await bridgeApi.resetDeviceSession(deviceId);
+      showToast(
+        res.disconnected > 0
+          ? `已重置会话（v${res.session_version}）并断开 ${res.disconnected} 条在线连接`
+          : `已重置会话（v${res.session_version}），旧凭证已失效`,
+        "ok",
+      );
       await syncOverview(true);
     } catch (error) {
       showToast(extractErrorMessage(error), "err");
@@ -590,7 +608,7 @@ export function App() {
 
   const handleImportCore = async (localPath: string) => {
     if (!localPath) {
-      showToast("请输入宿主机本地压缩包、目录或核心文件路径", "err");
+      showToast("请输入宿主机本地官方 .zip 压缩包路径", "err");
       return;
     }
     try {
@@ -736,6 +754,7 @@ export function App() {
                     devices={overview?.devices ?? []}
                     freshlyPairedDeviceId={freshlyPairedDeviceId}
                     onSetAuthorized={handleSetDeviceAuthorized}
+                    onResetSession={handleResetDeviceSession}
                     onRename={handleRenameDevice}
                     onRemoveDevices={handleRemoveDevices}
                   />

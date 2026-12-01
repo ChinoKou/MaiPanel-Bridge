@@ -42,6 +42,7 @@ export interface BridgeSettings {
   nodes_poll_enabled: boolean;
   nodes_poll_interval_minutes: number;
   nodes_api_url: string;
+  session_ttl_hours: number;
   tunnel_flags: TunnelFlags;
 }
 
@@ -52,6 +53,7 @@ export interface DeviceSummary {
   created_at: number;
   last_seen_at: number;
   revoked: boolean;
+  session_version: number;
 }
 
 export interface UpstreamOverview {
