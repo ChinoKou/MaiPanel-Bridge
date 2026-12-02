@@ -17,7 +17,7 @@ permissions:
 jobs:
   frontend:
     name: Frontend Quality Gate
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -54,7 +54,7 @@ jobs:
   plugin:
     name: Plugin Quality Gate
     needs: frontend
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -94,7 +94,7 @@ jobs:
     name: Update assets/webui.html
     needs: [frontend, plugin]
     if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
