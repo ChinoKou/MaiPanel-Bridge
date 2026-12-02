@@ -1,0 +1,465 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 328" fill="none">
+  <defs>
+    <!-- Canvas & ambient glow gradients -->
+    <linearGradient id="fl-canvas" x1="0" y1="0" x2="960" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDFBF4" />
+      <stop offset="52%" stop-color="#F7F2E4" />
+      <stop offset="100%" stop-color="#EFE7D4" />
+    </linearGradient>
+    <radialGradient id="fl-aura-left" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(175 162) rotate(16) scale(210 155)">
+      <stop offset="0%" stop-color="#F68E2C" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#F68E2C" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="fl-aura-right" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(785 164) rotate(-16) scale(210 160)">
+      <stop offset="0%" stop-color="#3FAE72" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#3FAE72" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="fl-aura-p2p" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(480 184) scale(165 65)">
+      <stop offset="0%" stop-color="#83C83E" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#83C83E" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Host shell & phone gradients -->
+    <linearGradient id="fl-shell" x1="28" y1="30" x2="310" y2="298" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFDF8" />
+      <stop offset="100%" stop-color="#F3ECDA" />
+    </linearGradient>
+    <linearGradient id="fl-phone-bezel" x1="662" y1="20" x2="932" y2="308" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A463E" />
+      <stop offset="50%" stop-color="#35322C" />
+      <stop offset="100%" stop-color="#272521" />
+    </linearGradient>
+    <linearGradient id="fl-phone-screen" x1="671" y1="29" x2="923" y2="299" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFDF8" />
+      <stop offset="100%" stop-color="#F5EFE0" />
+    </linearGradient>
+
+    <!-- Tunnel & relay gradients -->
+    <linearGradient id="fl-p2p-lr" x1="312" y1="170" x2="648" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F08035" />
+      <stop offset="50%" stop-color="#56BD63" />
+      <stop offset="100%" stop-color="#238557" />
+    </linearGradient>
+    <linearGradient id="fl-p2p-rl" x1="648" y1="196" x2="312" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#238557" />
+      <stop offset="50%" stop-color="#83C83E" />
+      <stop offset="100%" stop-color="#F08035" />
+    </linearGradient>
+    <linearGradient id="fl-relay-l" x1="312" y1="132" x2="398" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F08035" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#3FAE72" stop-opacity="0.88" />
+    </linearGradient>
+    <linearGradient id="fl-relay-r" x1="648" y1="132" x2="562" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#238557" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#3FAE72" stop-opacity="0.88" />
+    </linearGradient>
+
+    <!-- Scanner & progress gradients -->
+    <linearGradient id="fl-laser" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3FAE72" stop-opacity="0" />
+      <stop offset="72%" stop-color="#3FAE72" stop-opacity="0.24" />
+      <stop offset="94%" stop-color="#2B8F5D" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#1E7B52" stop-opacity="1" />
+    </linearGradient>
+    <linearGradient id="fl-prog" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#F68E2C" />
+      <stop offset="52%" stop-color="#83C83E" />
+      <stop offset="100%" stop-color="#2B8F5D" />
+    </linearGradient>
+
+    <!-- Filters -->
+    <filter id="fl-card-shadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="8" stdDeviation="9" flood-color="#5B4F39" flood-opacity="0.11" />
+    </filter>
+    <filter id="fl-soft-shadow" x="-12%" y="-12%" width="124%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#4A4131" flood-opacity="0.1" />
+    </filter>
+    <filter id="fl-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.8" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Semantic network paths (direction explicitly matches dashoffset decrease) -->
+    <!-- Upper relay / NAT hole-punching signaling arcs: both ends converge to relay mesh node -->
+    <path id="fl-arc-relay-l" d="M312 132 C332 92, 358 76, 398 76" />
+    <path id="fl-arc-relay-r" d="M648 132 C628 92, 602 76, 562 76" />
+    <!-- Central P2P direct bidirectional tunnel: top flows L->R, bottom flows R->L -->
+    <path id="fl-p2p-top" d="M312 172 C394 166, 566 166, 648 172" />
+    <path id="fl-p2p-bot" d="M648 196 C566 202, 394 202, 312 196" />
+
+    <clipPath id="fl-qr-window">
+      <rect x="700" y="96" width="84" height="84" rx="10" />
+    </clipPath>
+
+    <style>
+      /* All paths flow forward along their drawn direction (dashoffset N -> 0) */
+      .fl-flow-p2p { stroke-dasharray: 9 9; animation: flFlow18 1.05s linear infinite; }
+      .fl-flow-relay { stroke-dasharray: 5 7; animation: flFlow12 1.35s linear infinite; }
+      .fl-relay-ring { transform-origin: 480px 76px; animation: flRelayPulse 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+      .fl-p2p-orbit { transform-origin: 480px 184px; animation: flSpin 16s linear infinite; }
+      .fl-scan { animation: flScan 2.9s ease-in-out infinite; }
+      .fl-led { animation: flLed 2.2s ease-in-out infinite; }
+      .fl-countdown { stroke-dasharray: 56.55; animation: flCountdown 9s linear infinite; }
+      .fl-wave { stroke-dasharray: 120; animation: flWave 3.2s linear infinite; }
+
+      /* Right phone 3-step sequential pairing cycle (9s loop) */
+      .fl-s1-wait { animation: flS1Wait 9s linear infinite; }
+      .fl-s1-act  { animation: flS1Act  9s linear infinite; }
+      .fl-s1-done { animation: flS1Done 9s linear infinite; }
+      .fl-s2-wait { animation: flS2Wait 9s linear infinite; }
+      .fl-s2-act  { animation: flS2Act  9s linear infinite; }
+      .fl-s2-done { animation: flS2Done 9s linear infinite; }
+      .fl-s3-wait { animation: flS3Wait 9s linear infinite; }
+      .fl-s3-act  { animation: flS3Act  9s linear infinite; }
+      .fl-s3-done { animation: flS3Done 9s linear infinite; }
+      .fl-prog-bar { transform-box: fill-box; transform-origin: left center; animation: flProgBar 9s ease-in-out infinite; }
+      .fl-done-ring { animation: flDoneRing 9s linear infinite; }
+
+      @keyframes flFlow18 { from { stroke-dashoffset: 36; } to { stroke-dashoffset: 0; } }
+      @keyframes flFlow12 { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+      @keyframes flSpin { to { transform: rotate(360deg); } }
+      @keyframes flRelayPulse {
+        0% { transform: scale(0.85); opacity: 0.6; }
+        100% { transform: scale(1.75); opacity: 0; }
+      }
+      @keyframes flScan {
+        0%, 100% { transform: translateY(-20px); opacity: 0.12; }
+        14%, 86% { opacity: 1; }
+        50% { transform: translateY(68px); opacity: 1; }
+      }
+      @keyframes flLed { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+      @keyframes flCountdown { 0% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: 56.55; } }
+      @keyframes flWave { from { stroke-dashoffset: 120; } to { stroke-dashoffset: 0; } }
+
+      /* Step 1: active 0-26%, done 28-94% */
+      @keyframes flS1Wait { 0%, 95% { opacity: 0; } 98%, 100% { opacity: 1; } }
+      @keyframes flS1Act  { 0%, 25% { opacity: 1; } 28%, 100% { opacity: 0; } }
+      @keyframes flS1Done { 0%, 26% { opacity: 0; } 29%, 93% { opacity: 1; } 97%, 100% { opacity: 0; } }
+
+      /* Step 2: wait 0-26%, active 28-54%, done 56-94% */
+      @keyframes flS2Wait { 0%, 26% { opacity: 1; } 28%, 95% { opacity: 0; } 98%, 100% { opacity: 1; } }
+      @keyframes flS2Act  { 0%, 26% { opacity: 0; } 29%, 53% { opacity: 1; } 56%, 100% { opacity: 0; } }
+      @keyframes flS2Done { 0%, 54% { opacity: 0; } 57%, 93% { opacity: 1; } 97%, 100% { opacity: 0; } }
+
+      /* Step 3: wait 0-54%, active 56-79%, done 81-94% */
+      @keyframes flS3Wait { 0%, 54% { opacity: 1; } 56%, 95% { opacity: 0; } 98%, 100% { opacity: 1; } }
+      @keyframes flS3Act  { 0%, 54% { opacity: 0; } 57%, 78% { opacity: 1; } 81%, 100% { opacity: 0; } }
+      @keyframes flS3Done { 0%, 79% { opacity: 0; } 82%, 93% { opacity: 1; } 97%, 100% { opacity: 0; } }
+
+      @keyframes flProgBar {
+        0% { transform: scaleX(0.08); opacity: 1; }
+        26% { transform: scaleX(0.36); opacity: 1; }
+        54% { transform: scaleX(0.68); opacity: 1; }
+        80% { transform: scaleX(1); opacity: 1; }
+        93% { transform: scaleX(1); opacity: 1; }
+        97% { transform: scaleX(1); opacity: 0; }
+        100% { transform: scaleX(0.08); opacity: 0; }
+      }
+      @keyframes flDoneRing {
+        0%, 79% { stroke-opacity: 0; }
+        83%, 92% { stroke-opacity: 0.72; }
+        97%, 100% { stroke-opacity: 0; }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .fl-flow-p2p, .fl-flow-relay, .fl-relay-ring, .fl-p2p-orbit, .fl-scan, .fl-led, .fl-countdown, .fl-wave,
+        .fl-s1-wait, .fl-s1-act, .fl-s1-done, .fl-s2-wait, .fl-s2-act, .fl-s2-done, .fl-s3-wait, .fl-s3-act, .fl-s3-done,
+        .fl-prog-bar, .fl-done-ring { animation: none; }
+        .fl-s1-done, .fl-s2-done, .fl-s3-done { opacity: 1; }
+        .fl-s1-wait, .fl-s1-act, .fl-s2-wait, .fl-s2-act, .fl-s3-wait, .fl-s3-act { opacity: 0; }
+      }
+    </style>
+  </defs>
+
+  <!-- Outer frame & ambient light -->
+  <rect x="1.5" y="1.5" width="957" height="325" rx="24" fill="url(#fl-canvas)" stroke="#DDD3BC" stroke-width="1.5" />
+  <rect x="5" y="5" width="950" height="318" rx="21" fill="none" stroke="#FFFDF8" stroke-opacity="0.72" stroke-width="1" />
+  <ellipse cx="175" cy="162" rx="210" ry="155" fill="url(#fl-aura-left)" />
+  <ellipse cx="785" cy="164" rx="210" ry="160" fill="url(#fl-aura-right)" />
+  <ellipse cx="480" cy="184" rx="165" ry="65" fill="url(#fl-aura-p2p)" />
+
+  <!-- Subtle drafting grid & corner marks -->
+  <g stroke="#D5CAAE" stroke-width="0.7" opacity="0.4">
+    <line x1="350" y1="24" x2="350" y2="304" />
+    <line x1="415" y1="24" x2="415" y2="304" />
+    <line x1="480" y1="24" x2="480" y2="304" />
+    <line x1="545" y1="24" x2="545" y2="304" />
+    <line x1="610" y1="24" x2="610" y2="304" />
+    <line x1="316" y1="108" x2="644" y2="108" />
+    <line x1="316" y1="184" x2="644" y2="184" />
+    <line x1="316" y1="252" x2="644" y2="252" />
+  </g>
+  <g stroke="#C2B69A" stroke-width="1.2" opacity="0.6" stroke-linecap="round">
+    <path d="M16 24V16H24" /><path d="M936 16H944V24" />
+    <path d="M16 304V312H24" /><path d="M936 312H944V304" />
+  </g>
+
+  <!-- ==================== CENTER: EASYTIER MESH & P2P STAGE ==================== -->
+
+  <!-- 1. Upper Relay / NAT Hole-Punching Signaling Arcs -->
+  <use href="#fl-arc-relay-l" stroke="#E2D8C0" stroke-width="5.5" stroke-linecap="round" />
+  <use href="#fl-arc-relay-l" stroke="url(#fl-relay-l)" stroke-width="2" stroke-linecap="round" class="fl-flow-relay" />
+  <use href="#fl-arc-relay-r" stroke="#E2D8C0" stroke-width="5.5" stroke-linecap="round" />
+  <use href="#fl-arc-relay-r" stroke="url(#fl-relay-r)" stroke-width="2" stroke-linecap="round" class="fl-flow-relay" />
+
+  <!-- Symmetric hole-punching probes converging to the relay node -->
+  <circle r="3.4" fill="#F08035" filter="url(#fl-glow)">
+    <animateMotion dur="2.3s" repeatCount="indefinite"><mpath href="#fl-arc-relay-l" /></animateMotion>
+  </circle>
+  <circle r="3.4" fill="#2B8F5D" filter="url(#fl-glow)">
+    <animateMotion dur="2.3s" repeatCount="indefinite"><mpath href="#fl-arc-relay-r" /></animateMotion>
+  </circle>
+
+  <!-- Relay & NAT Coordination Mesh Hub -->
+  <circle cx="480" cy="76" r="19" fill="none" stroke="#3FAE72" stroke-width="1.3" class="fl-relay-ring" />
+  <g filter="url(#fl-soft-shadow)">
+    <rect x="398" y="54" width="164" height="44" rx="14" fill="#FFFDF8" stroke="#DBD1B8" stroke-width="1.4" />
+  </g>
+  <!-- Mini 3-node EasyTier mesh cluster emblem -->
+  <g stroke="#3FAE72" stroke-width="1.4">
+    <line x1="413" y1="81" x2="421" y2="69" />
+    <line x1="421" y1="69" x2="429" y2="81" />
+    <line x1="413" y1="81" x2="429" y2="81" />
+  </g>
+  <circle cx="421" cy="69" r="3.4" fill="#F68E2C" stroke="#FFFDF8" stroke-width="1.2" />
+  <circle cx="413" cy="81" r="3.2" fill="#3FAE72" stroke="#FFFDF8" stroke-width="1.2" />
+  <circle cx="429" cy="81" r="3.2" fill="#2B8F5D" stroke="#FFFDF8" stroke-width="1.2" />
+  <text x="438" y="73" fill="#1C241E" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.2" font-weight="700">中继协调节点</text>
+  <text x="438" y="88" fill="#636F67" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.6">NAT 打洞协调 · 接力中转</text>
+
+  <!-- 2. Central Bidirectional P2P Direct Tunnel -->
+  <!-- Shared protective tunnel conduit shell -->
+  <rect x="312" y="159" width="336" height="50" rx="25" fill="#EDE5D1" fill-opacity="0.65" stroke="#DDD3BA" stroke-width="1.2" />
+
+  <!-- Top lane: Left -> Right (Host responses / WebUI stream) -->
+  <use href="#fl-p2p-top" stroke="#E4DAC3" stroke-width="6.5" stroke-linecap="round" />
+  <use href="#fl-p2p-top" stroke="url(#fl-p2p-lr)" stroke-width="2.8" stroke-linecap="round" class="fl-flow-p2p" />
+
+  <!-- Bottom lane: Right -> Left (Client requests / control commands) -->
+  <use href="#fl-p2p-bot" stroke="#E4DAC3" stroke-width="6.5" stroke-linecap="round" />
+  <use href="#fl-p2p-bot" stroke="url(#fl-p2p-rl)" stroke-width="2.8" stroke-linecap="round" class="fl-flow-p2p" />
+
+  <!-- Bidirectional animated packets along the two lanes -->
+  <circle r="4.5" fill="#F68E2C" filter="url(#fl-glow)">
+    <animateMotion dur="2.1s" repeatCount="indefinite"><mpath href="#fl-p2p-top" /></animateMotion>
+  </circle>
+  <circle r="3.4" fill="#3FAE72" filter="url(#fl-glow)">
+    <animateMotion dur="2.1s" begin="1.05s" repeatCount="indefinite"><mpath href="#fl-p2p-top" /></animateMotion>
+  </circle>
+  <circle r="4.5" fill="#2B8F5D" filter="url(#fl-glow)">
+    <animateMotion dur="2.1s" repeatCount="indefinite"><mpath href="#fl-p2p-bot" /></animateMotion>
+  </circle>
+  <circle r="3.4" fill="#E97642" filter="url(#fl-glow)">
+    <animateMotion dur="2.1s" begin="1.05s" repeatCount="indefinite"><mpath href="#fl-p2p-bot" /></animateMotion>
+  </circle>
+
+  <!-- Center P2P Direct Mesh Badge -->
+  <circle cx="480" cy="184" r="30" fill="none" stroke="#3FAE72" stroke-opacity="0.4" stroke-width="1.2" stroke-dasharray="10 6 2 6" class="fl-p2p-orbit" />
+  <g filter="url(#fl-soft-shadow)">
+    <rect x="422" y="164" width="116" height="40" rx="20" fill="#FFFDF8" stroke="#3FAE72" stroke-opacity="0.65" stroke-width="1.5" />
+  </g>
+  <circle cx="441" cy="184" r="4.2" fill="#F68E2C" />
+  <line x1="447" y1="184" x2="461" y2="184" stroke="#3FAE72" stroke-width="2" stroke-linecap="round" stroke-dasharray="2.5 2.5" />
+  <circle cx="467" cy="184" r="4.2" fill="#2B8F5D" />
+  <text x="479" y="181" fill="#1C241E" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="800">P2P</text>
+  <text x="479" y="194" fill="#2B8F5D" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.2" font-weight="700">直连隧道</text>
+
+  <!-- Socket connectors on both cards -->
+  <g>
+    <circle cx="312" cy="132" r="4.8" fill="#F08035" stroke="#FFFDF8" stroke-width="2" />
+    <circle cx="312" cy="172" r="5.5" fill="#F68E2C" stroke="#FFFDF8" stroke-width="2.2" />
+    <circle cx="312" cy="196" r="5.5" fill="#3FAE72" stroke="#FFFDF8" stroke-width="2.2" />
+
+    <circle cx="648" cy="132" r="4.8" fill="#2B8F5D" stroke="#FFFDF8" stroke-width="2" />
+    <circle cx="648" cy="172" r="5.5" fill="#2B8F5D" stroke="#FFFDF8" stroke-width="2.2" />
+    <circle cx="648" cy="196" r="5.5" fill="#F08035" stroke="#FFFDF8" stroke-width="2.2" />
+  </g>
+
+  <!-- Bottom EasyTier capability caption -->
+  <g filter="url(#fl-soft-shadow)">
+    <rect x="362" y="256" width="236" height="32" rx="16" fill="#FFFDF8" stroke="#DCD2BA" stroke-width="1.3" />
+  </g>
+  <circle cx="378" cy="272" r="3.6" fill="#3FAE72" class="fl-led" />
+  <text x="486" y="276" text-anchor="middle" fill="#245C42" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.2" font-weight="700">EasyTier 异地组网 · 端到端加密通道</text>
+
+  <!-- ==================== LEFT CARD: MAIBOT HOST WINDOW ==================== -->
+  <g filter="url(#fl-card-shadow)">
+    <rect x="28" y="30" width="280" height="268" rx="18" fill="url(#fl-shell)" stroke="#D4C9AE" stroke-width="1.6" />
+  </g>
+  <path d="M28 48C28 38.059 36.059 30 46 30H290C299.941 30 308 38.059 308 48V68H28V48Z" fill="#EFE8D6" />
+  <line x1="28" y1="68" x2="308" y2="68" stroke="#DDD3BA" stroke-width="1.2" />
+  <circle cx="48" cy="49" r="3.8" fill="#F08A5D" stroke="#C86A41" stroke-width="0.8" />
+  <circle cx="62" cy="49" r="3.8" fill="#E8C36A" stroke="#C19C46" stroke-width="0.8" />
+  <circle cx="76" cy="49" r="3.8" fill="#3FAE72" stroke="#288351" stroke-width="0.8" />
+  <text x="94" y="53" fill="#4C564F" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700">MaiBot WebUI</text>
+  <rect x="234" y="39" width="60" height="20" rx="10" fill="#3FAE72" fill-opacity="0.16" stroke="#3FAE72" stroke-opacity="0.4" stroke-width="1" />
+  <circle cx="246" cy="49" r="2.6" fill="#2B8F5D" class="fl-led" />
+  <text x="271" y="53" text-anchor="middle" fill="#1F7A5A" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.2" font-weight="700">组网中</text>
+
+  <!-- Mini navigation pills -->
+  <rect x="42" y="79" width="44" height="19" rx="6" fill="#F68E2C" fill-opacity="0.18" stroke="#F68E2C" stroke-opacity="0.4" stroke-width="0.9" />
+  <text x="64" y="92" text-anchor="middle" fill="#C45D18" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.5" font-weight="700">概览</text>
+  <rect x="92" y="79" width="52" height="19" rx="6" fill="#EFE9D8" />
+  <text x="118" y="92" text-anchor="middle" fill="#68736B" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.5" font-weight="600">节点管理</text>
+  <rect x="150" y="79" width="58" height="19" rx="6" fill="#EFE9D8" />
+  <text x="179" y="92" text-anchor="middle" fill="#68736B" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.5" font-weight="600">已授权设备</text>
+  <rect x="218" y="79" width="76" height="19" rx="6" fill="#F08035" />
+  <text x="256" y="92" text-anchor="middle" fill="#FFFDF8" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.5" font-weight="700">扫码配对</text>
+
+  <!-- Virtual LAN card -->
+  <rect x="42" y="108" width="252" height="72" rx="12" fill="#FFFDF8" stroke="#E2D9C4" stroke-width="1.2" />
+  <text x="54" y="125" fill="#626E66" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10" font-weight="600">虚拟局域网节点</text>
+  <text x="54" y="143" fill="#1C221D" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">10.168.126.1:18443</text>
+  <rect x="214" y="116" width="68" height="18" rx="9" fill="#3FAE72" fill-opacity="0.14" />
+  <text x="248" y="128.5" text-anchor="middle" fill="#1F7A5A" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.5" font-weight="700">免 TUN 隔离</text>
+
+  <rect x="54" y="152" width="228" height="18" rx="5" fill="#F6F2E6" />
+  <polyline points="60,164 82,164 90,156 98,167 106,159 114,164 148,164 156,155 164,167 172,158 180,164 222,164 230,157 238,166 246,160 254,164 276,164" stroke="#3FAE72" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" class="fl-wave" />
+
+  <!-- Pairing QR preview -->
+  <rect x="42" y="190" width="252" height="92" rx="12" fill="#FFFDF8" stroke="#E2D9C4" stroke-width="1.2" />
+  <rect x="54" y="202" width="68" height="68" rx="9" fill="#FFFFFF" stroke="#D9CFBA" stroke-width="1.1" />
+  <g fill="#2C352F">
+    <rect x="61" y="209" width="14" height="14" rx="2" fill="none" stroke="#2C352F" stroke-width="2.4" />
+    <rect x="65" y="213" width="6" height="6" rx="1" />
+    <rect x="101" y="209" width="14" height="14" rx="2" fill="none" stroke="#2C352F" stroke-width="2.4" />
+    <rect x="105" y="213" width="6" height="6" rx="1" />
+    <rect x="61" y="249" width="14" height="14" rx="2" fill="none" stroke="#2C352F" stroke-width="2.4" />
+    <rect x="65" y="253" width="6" height="6" rx="1" />
+    <rect x="81" y="211" width="5" height="5" rx="1" /><rect x="89" y="211" width="5" height="5" rx="1" />
+    <rect x="81" y="220" width="5" height="5" rx="1" /><rect x="92" y="220" width="5" height="5" rx="1" />
+    <rect x="61" y="230" width="5" height="5" rx="1" /><rect x="70" y="230" width="5" height="5" rx="1" />
+    <rect x="82" y="232" width="12" height="12" rx="3" fill="#F68E2C" />
+    <rect x="98" y="230" width="5" height="5" rx="1" /><rect x="108" y="230" width="6" height="5" rx="1" />
+    <rect x="81" y="249" width="5" height="5" rx="1" /><rect x="91" y="249" width="6" height="5" rx="1" />
+    <rect x="101" y="249" width="5" height="5" rx="1" /><rect x="109" y="256" width="6" height="6" rx="1" fill="#3FAE72" />
+    <rect x="85" y="257" width="10" height="5" rx="1" />
+  </g>
+  <text x="134" y="219" fill="#1C221D" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700">一次性配对二维码</text>
+  <text x="134" y="237" fill="#636F67" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5">120 秒有效 · MPB1 封包</text>
+  <rect x="134" y="248" width="110" height="20" rx="6" fill="#F6F2E6" stroke="#E2D9C4" stroke-width="0.9" />
+  <text x="142" y="261.5" fill="#5A665E" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5">MPB1:8K9F...Q2A</text>
+  <circle cx="268" cy="258" r="9" fill="none" stroke="#E4DCC7" stroke-width="2.4" />
+  <circle cx="268" cy="258" r="9" fill="none" stroke="#F68E2C" stroke-width="2.4" stroke-linecap="round" transform="rotate(-90 268 258)" class="fl-countdown" />
+
+  <!-- ==================== RIGHT CARD: MAIPANEL ANDROID PHONE ==================== -->
+  <g filter="url(#fl-card-shadow)">
+    <rect x="659" y="88" width="4" height="28" rx="2" fill="#4A453C" />
+    <rect x="659" y="126" width="4" height="44" rx="2" fill="#4A453C" />
+    <rect x="662" y="20" width="270" height="288" rx="30" fill="url(#fl-phone-bezel)" />
+    <rect x="663.5" y="21.5" width="267" height="285" rx="28.5" fill="none" stroke="#7A7366" stroke-opacity="0.45" stroke-width="1" />
+    <rect x="671" y="29" width="252" height="270" rx="22" fill="url(#fl-phone-screen)" />
+  </g>
+
+  <!-- Phone top bar & speaker -->
+  <rect x="768" y="37" width="58" height="8" rx="4" fill="#2F2C27" />
+  <circle cx="814" cy="41" r="2.2" fill="#485950" />
+  <text x="690" y="45" fill="#4B554E" font-family="system-ui, -apple-system, sans-serif" font-size="9.5" font-weight="700">12:00</text>
+  <g fill="#4B554E" opacity="0.8">
+    <rect x="880" y="41" width="2.5" height="4" rx="0.8" />
+    <rect x="884" y="39.5" width="2.5" height="5.5" rx="0.8" />
+    <rect x="888" y="38" width="2.5" height="7" rx="0.8" />
+    <rect x="894" y="38.5" width="12" height="6.5" rx="1.8" fill="none" stroke="#4B554E" stroke-width="1.1" />
+    <rect x="896" y="40.2" width="7.5" height="3.1" rx="0.8" fill="#3FAE72" />
+  </g>
+
+  <!-- App header -->
+  <text x="688" y="72" fill="#1C221D" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700">MaiPanel · 隧道桥接</text>
+  <rect x="850" y="58" width="56" height="19" rx="9.5" fill="#3FAE72" fill-opacity="0.16" stroke="#3FAE72" stroke-opacity="0.4" stroke-width="0.9" />
+  <text x="878" y="71" text-anchor="middle" fill="#1F7A5A" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.5" font-weight="700">P2P 就绪</text>
+
+  <!-- Animated QR scanner widget -->
+  <rect x="688" y="86" width="218" height="104" rx="14" fill="#FFFDF8" stroke="#E2D9C4" stroke-width="1.2" />
+  <rect x="698" y="94" width="88" height="88" rx="11" fill="#F5F0E3" stroke="#3FAE72" stroke-opacity="0.45" stroke-width="1.2" />
+  <g clip-path="url(#fl-qr-window)">
+    <rect x="708" y="104" width="16" height="16" rx="2.8" stroke="#247F55" stroke-width="2.4" />
+    <rect x="713" y="109" width="6" height="6" rx="1.2" fill="#247F55" />
+    <rect x="758" y="104" width="16" height="16" rx="2.8" stroke="#247F55" stroke-width="2.4" />
+    <rect x="763" y="109" width="6" height="6" rx="1.2" fill="#247F55" />
+    <rect x="708" y="154" width="16" height="16" rx="2.8" stroke="#247F55" stroke-width="2.4" />
+    <rect x="713" y="159" width="6" height="6" rx="1.2" fill="#247F55" />
+    <rect x="733" y="108" width="6" height="6" rx="1.2" fill="#2B8F5D" />
+    <rect x="744" y="114" width="6" height="6" rx="1.2" fill="#F68E2C" />
+    <rect x="734" y="128" width="14" height="14" rx="3" fill="#F68E2C" fill-opacity="0.9" />
+    <rect x="712" y="132" width="6" height="6" rx="1.2" fill="#3FAE72" />
+    <rect x="756" y="132" width="6" height="6" rx="1.2" fill="#2B8F5D" />
+    <rect x="766" y="142" width="6" height="6" rx="1.2" fill="#3FAE72" />
+    <rect x="735" y="154" width="7" height="7" rx="1.4" fill="#2B8F5D" />
+    <rect x="748" y="158" width="10" height="6" rx="1.4" fill="#F68E2C" />
+    <rect x="764" y="160" width="8" height="8" rx="1.5" fill="#247F55" />
+    <rect x="700" y="96" width="84" height="22" fill="url(#fl-laser)" class="fl-scan" />
+  </g>
+  <g stroke="#F08035" stroke-width="2.4" stroke-linecap="round">
+    <path d="M703 108V101C703 99.3 704.3 98 706 98H713" />
+    <path d="M771 98H778C779.7 98 781 99.3 781 101V108" />
+    <path d="M703 168V175C703 176.7 704.3 178 706 178H713" />
+    <path d="M771 178H778C779.7 178 781 176.7 781 175V168" />
+  </g>
+
+  <text x="798" y="114" fill="#1C221D" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700">扫码快速绑定</text>
+  <text x="798" y="132" fill="#636F67" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.2">自动打洞建立隧道</text>
+  <text x="798" y="147" fill="#636F67" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.2">支持剪贴板粘贴</text>
+  <rect x="798" y="158" width="96" height="20" rx="10" fill="#F68E2C" fill-opacity="0.16" />
+  <text x="846" y="171.5" text-anchor="middle" fill="#C45D18" font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="9.5" font-weight="700">独立设备密钥</text>
+
+  <!-- Animated 3-step sequential pairing & tunnel checklist -->
+  <rect x="688" y="200" width="218" height="86" rx="14" fill="#FFFDF8" stroke="#E2D9C4" stroke-width="1.2" />
+  <rect x="688" y="200" width="218" height="86" rx="14" fill="none" stroke="#3FAE72" stroke-width="1.6" class="fl-done-ring" />
+
+  <g font-family="system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.2">
+    <!-- Step 1 -->
+    <g class="fl-s1-wait">
+      <circle cx="704" cy="216" r="5.5" fill="#F2ECDC" stroke="#CFC5AE" stroke-width="1.2" />
+      <text x="717" y="219.5" fill="#8D9890" font-weight="500">建立 EasyTier P2P 隧道</text>
+    </g>
+    <g class="fl-s1-act">
+      <circle cx="704" cy="216" r="6" fill="#F68E2C" />
+      <circle cx="704" cy="216" r="2.2" fill="#FFFFFF" />
+      <text x="717" y="219.5" fill="#C45D18" font-weight="700">正在建立 EasyTier 隧道…</text>
+    </g>
+    <g class="fl-s1-done">
+      <circle cx="704" cy="216" r="6" fill="#3FAE72" />
+      <path d="M701.5 216.2L703.2 218L706.8 214.2" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      <text x="717" y="219.5" fill="#2A342E" font-weight="600">EasyTier P2P 隧道已建立</text>
+    </g>
+
+    <!-- Step 2 -->
+    <g class="fl-s2-wait">
+      <circle cx="704" cy="236" r="5.5" fill="#F2ECDC" stroke="#CFC5AE" stroke-width="1.2" />
+      <text x="717" y="239.5" fill="#8D9890" font-weight="500">设备密钥与证书指纹核验</text>
+    </g>
+    <g class="fl-s2-act">
+      <circle cx="704" cy="236" r="6" fill="#F68E2C" />
+      <circle cx="704" cy="236" r="2.2" fill="#FFFFFF" />
+      <text x="717" y="239.5" fill="#C45D18" font-weight="700">正在核验设备密钥与指纹…</text>
+    </g>
+    <g class="fl-s2-done">
+      <circle cx="704" cy="236" r="6" fill="#3FAE72" />
+      <path d="M701.5 236.2L703.2 238L706.8 234.2" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      <text x="717" y="239.5" fill="#2A342E" font-weight="600">设备密钥与指纹核验通过</text>
+    </g>
+
+    <!-- Step 3 -->
+    <g class="fl-s3-wait">
+      <circle cx="704" cy="256" r="5.5" fill="#F2ECDC" stroke="#CFC5AE" stroke-width="1.2" />
+      <text x="717" y="259.5" fill="#8D9890" font-weight="500">验证访问令牌并授权登录</text>
+    </g>
+    <g class="fl-s3-act">
+      <circle cx="704" cy="256" r="6" fill="#F68E2C" />
+      <circle cx="704" cy="256" r="2.2" fill="#FFFFFF" />
+      <text x="717" y="259.5" fill="#C45D18" font-weight="700">正在验证访问令牌完成登录…</text>
+    </g>
+    <g class="fl-s3-done">
+      <circle cx="704" cy="256" r="6" fill="#3FAE72" />
+      <path d="M701.5 256.2L703.2 258L706.8 254.2" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      <text x="717" y="259.5" fill="#1F7A5A" font-weight="700">配对完成 · 已连通控制面板</text>
+    </g>
+  </g>
+
+  <!-- Synchronized progress bar -->
+  <rect x="700" y="271" width="194" height="5" rx="2.5" fill="#ECE4D0" />
+  <rect x="700" y="271" width="194" height="5" rx="2.5" fill="url(#fl-prog)" class="fl-prog-bar" />
+</svg>

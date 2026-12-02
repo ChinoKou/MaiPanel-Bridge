@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="so-bg" x1="1" y1="1" x2="31" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAA444" />
+      <stop offset="100%" stop-color="#E36B30" />
+    </linearGradient>
+    <linearGradient id="so-sheen" x1="16" y1="1" x2="16" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="9" fill="url(#so-bg)" />
+  <rect x="1.5" y="1.5" width="29" height="14" rx="8.5" fill="url(#so-sheen)" />
+  <rect x="1.6" y="1.6" width="28.8" height="28.8" rx="8.4" stroke="#FFFFFF" stroke-opacity="0.34" stroke-width="1.2" />
+  <path d="M16 6.8L18.6 13.4L25.2 16L18.6 18.6L16 25.2L13.4 18.6L6.8 16L13.4 13.4L16 6.8Z" fill="#FFFDF8" />
+  <circle cx="23.2" cy="9.2" r="2.1" fill="#FFFDF8" fill-opacity="0.9" />
+  <circle cx="9.2" cy="22.8" r="1.5" fill="#FFFDF8" fill-opacity="0.75" />
+</svg>

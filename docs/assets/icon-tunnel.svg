@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="it-shell" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5EFE0" />
+      <stop offset="100%" stop-color="#DDD3BC" />
+    </linearGradient>
+    <linearGradient id="it-arc" x1="14" y1="44" x2="50" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F08035" />
+      <stop offset="50%" stop-color="#3FAE72" />
+      <stop offset="100%" stop-color="#228255" />
+    </linearGradient>
+    <linearGradient id="it-gem" x1="27" y1="22" x2="37" y2="34" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#83C83E" />
+      <stop offset="100%" stop-color="#2B8F5D" />
+    </linearGradient>
+    <clipPath id="it-win">
+      <rect x="7.5" y="7.5" width="49" height="49" rx="9" />
+    </clipPath>
+    <style>
+      .it-dash { stroke-dasharray: 4 5; animation: itFlow 1.6s linear infinite; }
+      @keyframes itFlow { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
+      @media (prefers-reduced-motion: reduce) { .it-dash { animation: none; } }
+    </style>
+  </defs>
+
+  <!-- Chassis -->
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#it-shell)" stroke="#B7AC93" stroke-width="1.5" />
+  <rect x="7.5" y="7.5" width="49" height="49" rx="9" fill="#FBF9F0" />
+
+  <!-- Subtle drafting grid & glass sheen -->
+  <g clip-path="url(#it-win)">
+    <g stroke="#E0D8C3" stroke-width="0.6" opacity="0.65">
+      <line x1="17" y1="8" x2="17" y2="56" />
+      <line x1="27" y1="8" x2="27" y2="56" />
+      <line x1="37" y1="8" x2="37" y2="56" />
+      <line x1="47" y1="8" x2="47" y2="56" />
+      <line x1="8" y1="18" x2="56" y2="18" />
+      <line x1="8" y1="28" x2="56" y2="28" />
+      <line x1="8" y1="38" x2="56" y2="38" />
+      <line x1="8" y1="48" x2="56" y2="48" />
+    </g>
+    <path d="M9 17C9 11 11 9.5 17 9.5H47C53 9.5 55 11 55 17" stroke="#E4DBC5" stroke-width="1.4" opacity="0.8" />
+  </g>
+  <rect x="7.5" y="7.5" width="49" height="49" rx="9" stroke="#5A544A" stroke-width="1.8" />
+
+  <!-- Micro status LEDs -->
+  <circle cx="13.5" cy="13" r="1.6" fill="#F08A5D" stroke="#4A443A" stroke-width="0.5" />
+  <circle cx="18.3" cy="13" r="1.6" fill="#E8C36A" stroke="#4A443A" stroke-width="0.5" />
+  <circle cx="23.1" cy="13" r="1.6" fill="#3FAE72" stroke="#223B2D" stroke-width="0.5" />
+  <rect x="41.5" y="11.9" width="9.5" height="2.2" rx="1.1" fill="#C9BFA7" />
+
+  <!-- Ground shadow -->
+  <ellipse cx="32" cy="48.5" rx="18" ry="2.6" fill="#5A544A" opacity="0.14" />
+
+  <!-- Main dual-outline tunnel arch -->
+  <path d="M16 44C16 24.5 48 24.5 48 44" stroke="#5A544A" stroke-width="7.4" stroke-linecap="round" />
+  <path d="M16 44C16 24.5 48 24.5 48 44" stroke="url(#it-arc)" stroke-width="4.4" stroke-linecap="round" />
+  <path d="M22.5 44C22.5 32.5 41.5 32.5 41.5 44" stroke="#3FAE72" stroke-opacity="0.7" stroke-width="2" stroke-linecap="round" class="it-dash" />
+
+  <!-- Bridge piers / glowing endpoints -->
+  <circle cx="16" cy="44" r="5" fill="#F68E2C" stroke="#423C33" stroke-width="1.8" />
+  <circle cx="16" cy="44" r="1.8" fill="#FFFDF8" />
+  <circle cx="48" cy="44" r="5" fill="#2B8F5D" stroke="#1F3629" stroke-width="1.8" />
+  <circle cx="48" cy="44" r="1.8" fill="#FFFDF8" />
+
+  <!-- Keystone encryption node -->
+  <rect x="27.5" y="23.5" width="9" height="9" rx="2.4" transform="rotate(45 32 28)" fill="url(#it-gem)" stroke="#23382C" stroke-width="1.5" />
+  <circle cx="32" cy="28" r="1.5" fill="#FFFDF8" />
+</svg>

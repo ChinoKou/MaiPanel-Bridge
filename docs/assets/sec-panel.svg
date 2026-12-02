@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="sp-bg" x1="1" y1="1" x2="31" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#78C546" />
+      <stop offset="100%" stop-color="#258557" />
+    </linearGradient>
+    <linearGradient id="sp-sheen" x1="16" y1="1" x2="16" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="9" fill="url(#sp-bg)" />
+  <rect x="1.5" y="1.5" width="29" height="14" rx="8.5" fill="url(#sp-sheen)" />
+  <rect x="1.6" y="1.6" width="28.8" height="28.8" rx="8.4" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="1.2" />
+  <rect x="7.6" y="7.6" width="7.3" height="7.3" rx="2.1" fill="#FFFDF8" />
+  <rect x="17.1" y="7.6" width="7.3" height="7.3" rx="2.1" fill="#FFFDF8" fill-opacity="0.72" />
+  <rect x="7.6" y="17.1" width="7.3" height="7.3" rx="2.1" fill="#FFFDF8" fill-opacity="0.72" />
+  <rect x="17.1" y="17.1" width="7.3" height="7.3" rx="2.1" fill="#FFFDF8" />
+</svg>

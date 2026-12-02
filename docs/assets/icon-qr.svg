@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="iq-shell" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5EFE0" />
+      <stop offset="100%" stop-color="#DDD3BC" />
+    </linearGradient>
+    <linearGradient id="iq-beam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F68E2C" stop-opacity="0" />
+      <stop offset="72%" stop-color="#F68E2C" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#E97642" stop-opacity="0.95" />
+    </linearGradient>
+    <clipPath id="iq-win">
+      <rect x="7.5" y="7.5" width="49" height="49" rx="9" />
+    </clipPath>
+    <clipPath id="iq-qr-area">
+      <rect x="14" y="16" width="36" height="36" rx="5" />
+    </clipPath>
+    <style>
+      .iq-scan { animation: iqScan 2.8s ease-in-out infinite; }
+      @keyframes iqScan {
+        0%, 100% { transform: translateY(-6px); opacity: 0.25; }
+        50% { transform: translateY(25px); opacity: 1; }
+      }
+      @media (prefers-reduced-motion: reduce) { .iq-scan { animation: none; } }
+    </style>
+  </defs>
+
+  <!-- Chassis -->
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#iq-shell)" stroke="#B7AC93" stroke-width="1.5" />
+  <rect x="7.5" y="7.5" width="49" height="49" rx="9" fill="#FBF9F0" />
+
+  <g clip-path="url(#iq-win)">
+    <g stroke="#E0D8C3" stroke-width="0.6" opacity="0.6">
+      <line x1="17" y1="8" x2="17" y2="56" />
+      <line x1="27" y1="8" x2="27" y2="56" />
+      <line x1="37" y1="8" x2="37" y2="56" />
+      <line x1="47" y1="8" x2="47" y2="56" />
+      <line x1="8" y1="18" x2="56" y2="18" />
+      <line x1="8" y1="28" x2="56" y2="28" />
+      <line x1="8" y1="38" x2="56" y2="38" />
+      <line x1="8" y1="48" x2="56" y2="48" />
+    </g>
+    <path d="M9 17C9 11 11 9.5 17 9.5H47C53 9.5 55 11 55 17" stroke="#E4DBC5" stroke-width="1.4" opacity="0.8" />
+  </g>
+  <rect x="7.5" y="7.5" width="49" height="49" rx="9" stroke="#5A544A" stroke-width="1.8" />
+
+  <!-- Micro LEDs -->
+  <circle cx="13.5" cy="12.6" r="1.5" fill="#F08A5D" stroke="#4A443A" stroke-width="0.5" />
+  <circle cx="18.1" cy="12.6" r="1.5" fill="#E8C36A" stroke="#4A443A" stroke-width="0.5" />
+  <circle cx="22.7" cy="12.6" r="1.5" fill="#3FAE72" stroke="#223B2D" stroke-width="0.5" />
+  <rect x="42" y="11.5" width="8.5" height="2" rx="1" fill="#C9BFA7" />
+
+  <!-- Viewfinder corners -->
+  <g stroke="#E97642" stroke-width="2.4" stroke-linecap="round">
+    <path d="M14.5 23.5V19.2C14.5 17.8 15.6 16.7 17 16.7H21.3" />
+    <path d="M42.7 16.7H47C48.4 16.7 49.5 17.8 49.5 19.2V23.5" />
+    <path d="M14.5 44.5V48.8C14.5 50.2 15.6 51.3 17 51.3H21.3" />
+    <path d="M42.7 51.3H47C48.4 51.3 49.5 50.2 49.5 48.8V44.5" />
+  </g>
+
+  <!-- Crisp QR matrix & animated laser -->
+  <g clip-path="url(#iq-qr-area)">
+    <rect x="19" y="21" width="9.5" height="9.5" rx="2" stroke="#2B8F5D" stroke-width="2.1" />
+    <rect x="22.2" y="24.2" width="3.1" height="3.1" rx="0.6" fill="#2B8F5D" />
+    <rect x="35.5" y="21" width="9.5" height="9.5" rx="2" stroke="#2B8F5D" stroke-width="2.1" />
+    <rect x="38.7" y="24.2" width="3.1" height="3.1" rx="0.6" fill="#2B8F5D" />
+    <rect x="19" y="37.5" width="9.5" height="9.5" rx="2" stroke="#2B8F5D" stroke-width="2.1" />
+    <rect x="22.2" y="40.7" width="3.1" height="3.1" rx="0.6" fill="#2B8F5D" />
+
+    <rect x="31.2" y="22.5" width="2.8" height="2.8" rx="0.7" fill="#5A544A" />
+    <rect x="30.5" y="32.5" width="4.5" height="4.5" rx="1.1" fill="#F68E2C" />
+    <rect x="21" y="33.2" width="3" height="2.8" rx="0.7" fill="#3FAE72" />
+    <rect x="37" y="33.2" width="3.2" height="2.8" rx="0.7" fill="#5A544A" />
+    <rect x="42.5" y="33.2" width="3.2" height="2.8" rx="0.7" fill="#3FAE72" />
+    <rect x="31.5" y="39" width="3.5" height="3.5" rx="0.8" fill="#2B8F5D" />
+    <rect x="37.2" y="38.8" width="3.5" height="3.5" rx="0.8" fill="#F68E2C" />
+    <rect x="42.2" y="38.8" width="3.6" height="8" rx="0.9" fill="#2B8F5D" />
+    <rect x="31.5" y="44" width="8.5" height="3" rx="0.8" fill="#5A544A" />
+
+    <rect x="15" y="19" width="34" height="10" fill="url(#iq-beam)" class="iq-scan" />
+  </g>
+</svg>
