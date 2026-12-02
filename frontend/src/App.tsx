@@ -740,6 +740,7 @@ export function App() {
                     onRefreshDirectory={handleRefreshDirectory}
                     onSavePeers={handleSavePeers}
                     onSavePollConfig={handleSavePollConfig}
+                    onToast={showToast}
                   />
                 ) : route === "tunnel" ? (
                   <TunnelSettingsPage

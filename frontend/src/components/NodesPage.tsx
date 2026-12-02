@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Check,
   Clock,
+  Copy,
   Database,
   HelpCircle,
   Minus,
@@ -16,7 +17,12 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 
-import { formatRelativeTime, normalizePeerUri, splitPeerProtocol } from "@/lib/format";
+import {
+  copyToClipboard,
+  formatRelativeTime,
+  normalizePeerUri,
+  splitPeerProtocol,
+} from "@/lib/format";
 import type { PollStatus, PublicNodeItem } from "@/types/bridge";
 
 interface NodesPageProps {
@@ -43,10 +49,12 @@ interface NodesPageProps {
   onRefreshDirectory: () => void;
   onSavePeers: (restartAfter: boolean) => void;
   onSavePollConfig: (enabled: boolean, intervalMinutes: number) => void;
+  onToast: (message: string, tone?: "ok" | "err") => void;
 }
 
 const PEER_URI_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/[^\s]+$/i;
 const MAX_INITIAL_PEERS = 16;
+const PUBLIC_NODES_SOURCE_URL = "https://ruixuan.online/uptime/easytierv2";
 
 function protocolBadgeStyle(proto: string): {
   color: string;
@@ -302,10 +310,12 @@ export function NodesPage({
   onRefreshDirectory,
   onSavePeers,
   onSavePollConfig,
+  onToast,
 }: NodesPageProps) {
   const [customDialogOpen, setCustomDialogOpen] = useState(false);
   const [pollEnabledDraft, setPollEnabledDraft] = useState<boolean | null>(null);
   const [pollIntervalDraft, setPollIntervalDraft] = useState<string | null>(null);
+  const [copiedSource, setCopiedSource] = useState(false);
 
   const effectivePollEnabled = pollEnabledDraft ?? poll?.enabled ?? true;
   const effectivePollInterval = pollIntervalDraft ?? String(poll?.interval_minutes ?? 15);
@@ -360,6 +370,17 @@ export function NodesPage({
     onSavePollConfig(effectivePollEnabled, clamped);
     setPollEnabledDraft(null);
     setPollIntervalDraft(null);
+  };
+
+  const handleCopySourceUrl = async () => {
+    const ok = await copyToClipboard(PUBLIC_NODES_SOURCE_URL);
+    if (ok) {
+      setCopiedSource(true);
+      onToast("已复制数据来源地址，请在浏览器中打开", "ok");
+      window.setTimeout(() => setCopiedSource(false), 1800);
+    } else {
+      onToast(`请手动复制：${PUBLIC_NODES_SOURCE_URL}`, "err");
+    }
   };
 
   return (
@@ -573,7 +594,36 @@ export function NodesPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <Database className="h-4 w-4" style={{ color: "var(--mpb-primary)" }} />
-            <span className="text-[14px] font-bold">公共节点</span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[14px] font-bold">公共节点</span>
+              <span className="group relative inline-flex items-center">
+                <button
+                  type="button"
+                  aria-label="公共节点说明"
+                  className="inline-flex h-5 w-5 cursor-help items-center justify-center rounded-full opacity-60 transition hover:opacity-100 focus:opacity-100 focus:outline-none"
+                  style={{ color: "var(--mpb-muted)" }}
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                </button>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none invisible absolute top-full left-0 z-30 mt-2 w-72 rounded-lg border p-3 text-[11.5px] leading-relaxed font-normal opacity-0 shadow-md transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100"
+                  style={{
+                    background: "var(--mpb-card)",
+                    borderColor: "var(--mpb-border)",
+                    color: "var(--mpb-fg)",
+                  }}
+                >
+                  <span className="block font-semibold">公共节点由社区公益维护。</span>
+                  <span className="mt-1 block" style={{ color: "var(--mpb-muted)" }}>
+                    · 仅作开箱即用与临时备选，请合理使用。
+                  </span>
+                  <span className="mt-0.5 block" style={{ color: "var(--mpb-muted)" }}>
+                    · 感谢监测站与各位共享节点的维护者；长期使用建议自建节点。
+                  </span>
+                </span>
+              </span>
+            </span>
             <span style={{ color: "var(--mpb-muted)" }}>
               上次同步：{fetchedAt > 0 ? formatRelativeTime(fetchedAt) : "尚无在线记录"}
             </span>
@@ -905,6 +955,26 @@ export function NodesPage({
               )}
             </tbody>
           </table>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center justify-end gap-1.5 text-[11.5px]"
+          style={{ color: "var(--mpb-muted)" }}
+        >
+          <span>节点监测数据来源：</span>
+          <button
+            type="button"
+            onClick={() => void handleCopySourceUrl()}
+            title="点击复制链接，在浏览器中打开"
+            className="inline-flex cursor-pointer items-center gap-1 font-mono underline decoration-dotted underline-offset-3 transition hover:opacity-100"
+            style={{
+              color: copiedSource ? "var(--mpb-ok)" : "var(--mpb-fg)",
+              opacity: copiedSource ? 1 : 0.78,
+            }}
+          >
+            <span>{PUBLIC_NODES_SOURCE_URL}</span>
+            {copiedSource ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+          </button>
         </div>
       </section>
 

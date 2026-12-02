@@ -1,4 +1,4 @@
-import { Check, KeyRound, Minus, Pencil, Smartphone, Trash2, X } from "lucide-react";
+import { Check, KeyRound, ListChecks, Minus, Pencil, Smartphone, Trash2, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useMemo, useState } from "react";
 
@@ -22,10 +22,12 @@ export function DevicesPage({
   onRename,
   onRemoveDevices,
 }: DevicesPageProps) {
+  const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
 
+  const isSelectionMode = selectionMode && devices.length > 0;
   const activeCount = devices.filter((item) => !item.revoked).length;
   const existingIdSet = useMemo(() => new Set(devices.map((item) => item.device_id)), [devices]);
   const validSelectedIds = useMemo(
@@ -34,6 +36,16 @@ export function DevicesPage({
   );
   const allSelected = devices.length > 0 && validSelectedIds.length === devices.length;
   const someSelected = validSelectedIds.length > 0 && !allSelected;
+
+  const enterSelectionMode = () => {
+    setSelectionMode(true);
+    setSelectedIds(new Set());
+  };
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  };
 
   const toggleSelect = (deviceId: string) => {
     setSelectedIds((prev) => {
@@ -69,6 +81,7 @@ export function DevicesPage({
     if (validSelectedIds.length === 0) return;
     onRemoveDevices(validSelectedIds);
     setSelectedIds(new Set());
+    setSelectionMode(false);
   };
 
   return (
@@ -85,53 +98,87 @@ export function DevicesPage({
 
         {devices.length > 0 ? (
           <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={toggleSelectAll}
-              className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs font-semibold transition"
-              style={{
-                background: "var(--mpb-card-soft)",
-                borderColor: "var(--mpb-border)",
-                color: "var(--mpb-fg)",
-              }}
-            >
-              <span
-                className="grid h-4 w-4 place-items-center rounded border-[1.6px]"
+            {isSelectionMode ? (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs font-semibold transition"
+                  style={{
+                    background: "var(--mpb-card-soft)",
+                    borderColor: "var(--mpb-border)",
+                    color: "var(--mpb-fg)",
+                  }}
+                >
+                  <span
+                    className="grid h-4 w-4 place-items-center rounded border-[1.6px]"
+                    style={{
+                      borderColor:
+                        allSelected || someSelected
+                          ? "var(--mpb-primary)"
+                          : "var(--mpb-border-strong)",
+                      background:
+                        allSelected || someSelected ? "var(--mpb-primary)" : "var(--mpb-card)",
+                      color: "#ffffff",
+                    }}
+                  >
+                    {allSelected ? (
+                      <Check className="h-2.5 w-2.5 stroke-[3]" />
+                    ) : someSelected ? (
+                      <Minus className="h-2.5 w-2.5 stroke-[3]" />
+                    ) : null}
+                  </span>
+                  <span>{allSelected ? "取消全选" : "全选"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={validSelectedIds.length === 0}
+                  onClick={handleBatchDelete}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
+                  style={{
+                    background: "var(--mpb-danger-soft)",
+                    borderColor: "var(--mpb-danger-border)",
+                    color: "var(--mpb-danger)",
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>
+                    {validSelectedIds.length > 0
+                      ? `批量删除（${validSelectedIds.length}）`
+                      : "批量删除"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={exitSelectionMode}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition active:scale-[0.97]"
+                  style={{
+                    background: "var(--mpb-card)",
+                    borderColor: "var(--mpb-border)",
+                    color: "var(--mpb-muted)",
+                  }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>取消</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={enterSelectionMode}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition active:scale-[0.97]"
                 style={{
-                  borderColor:
-                    allSelected || someSelected ? "var(--mpb-primary)" : "var(--mpb-border-strong)",
-                  background:
-                    allSelected || someSelected ? "var(--mpb-primary)" : "var(--mpb-card)",
-                  color: "#ffffff",
+                  background: "var(--mpb-card-soft)",
+                  borderColor: "var(--mpb-border)",
+                  color: "var(--mpb-fg)",
                 }}
               >
-                {allSelected ? (
-                  <Check className="h-2.5 w-2.5 stroke-[3]" />
-                ) : someSelected ? (
-                  <Minus className="h-2.5 w-2.5 stroke-[3]" />
-                ) : null}
-              </span>
-              <span>{allSelected ? "取消全选" : "全选"}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={validSelectedIds.length === 0}
-              onClick={handleBatchDelete}
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45"
-              style={{
-                background: "var(--mpb-danger-soft)",
-                borderColor: "var(--mpb-danger-border)",
-                color: "var(--mpb-danger)",
-              }}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>
-                {validSelectedIds.length > 0
-                  ? `批量删除（${validSelectedIds.length}）`
-                  : "批量删除"}
-              </span>
-            </button>
+                <ListChecks className="h-3.5 w-3.5" />
+                <span>多选</span>
+              </button>
+            )}
           </div>
         ) : null}
       </div>
@@ -155,7 +202,7 @@ export function DevicesPage({
           {devices.map((dev) => {
             const isFresh = dev.device_id === freshlyPairedDeviceId;
             const authorized = !dev.revoked;
-            const checked = selectedIds.has(dev.device_id);
+            const checked = isSelectionMode && selectedIds.has(dev.device_id);
             const isEditing = editingId === dev.device_id;
 
             return (
@@ -176,19 +223,21 @@ export function DevicesPage({
                 }}
               >
                 <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => toggleSelect(dev.device_id)}
-                    aria-label={`选择设备 ${dev.device_name}`}
-                    className="grid h-4.5 w-4.5 shrink-0 cursor-pointer place-items-center rounded border-[1.8px] transition"
-                    style={{
-                      borderColor: checked ? "var(--mpb-primary)" : "var(--mpb-border-strong)",
-                      background: checked ? "var(--mpb-primary)" : "var(--mpb-card)",
-                      color: "#ffffff",
-                    }}
-                  >
-                    {checked ? <Check className="h-3 w-3 stroke-[2.8]" /> : null}
-                  </button>
+                  {isSelectionMode ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleSelect(dev.device_id)}
+                      aria-label={`选择设备 ${dev.device_name}`}
+                      className="grid h-4.5 w-4.5 shrink-0 cursor-pointer place-items-center rounded border-[1.8px] transition"
+                      style={{
+                        borderColor: checked ? "var(--mpb-primary)" : "var(--mpb-border-strong)",
+                        background: checked ? "var(--mpb-primary)" : "var(--mpb-card)",
+                        color: "#ffffff",
+                      }}
+                    >
+                      {checked ? <Check className="h-3 w-3 stroke-[2.8]" /> : null}
+                    </button>
+                  ) : null}
 
                   <div
                     className="grid h-9.5 w-9.5 shrink-0 place-items-center rounded-xl border"
@@ -343,21 +392,6 @@ export function DevicesPage({
                   >
                     <KeyRound className="h-3.5 w-3.5" />
                     <span>重置会话</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onRemoveDevices([dev.device_id])}
-                    title="永久删除该设备记录"
-                    aria-label={`删除设备 ${dev.device_name}`}
-                    className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border transition active:scale-95"
-                    style={{
-                      background: "var(--mpb-card)",
-                      borderColor: "var(--mpb-border)",
-                      color: "var(--mpb-muted)",
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </motion.div>
