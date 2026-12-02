@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "id": "chinokou.maipanel-bridge",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "name": "MaiPanel 远程隧道桥",
   "description": "基于 EasyTier 加密对等隧道与独立反代网关，让 MaiPanel 客户端免公网暴露端口即可安全远程连接本机 MaiBot WebUI。",
   "author": {
