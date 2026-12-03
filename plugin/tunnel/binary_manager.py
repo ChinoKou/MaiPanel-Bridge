@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import os
 import platform
+import secrets
 import shutil
 import stat
 import time
@@ -48,6 +49,7 @@ DEFAULT_MIRROR_PREFIXES: tuple[str, ...] = (
 
 _WINDOWS_SIDEKICK_SUFFIXES: frozenset[str] = frozenset({".dll", ".sys"})
 _REQUIRED_WINDOWS_SIDEKICKS: tuple[str, ...] = ("Packet.dll",)
+_RUNTIME_PROTECTED_NAMES: frozenset[str] = frozenset({"easytier_host.toml"})
 
 
 def detect_platform_asset() -> tuple[str, str, str]:
@@ -112,18 +114,25 @@ class DownloadTaskState:
 
 
 class EasyTierBinaryManager:
-    """管理宿主机 EasyTier 核心程序与 easytier-cli 的安装、校验、异步下载与本地导入。"""
+    """管理宿主机 EasyTier 核心程序与 easytier-cli 的安装、校验、异步下载与本地导入。
+
+    下载缓存、整包 SHA-256 校验与解压暂存限定在 runtime_dir 下，校验通过后原子写入 data_dir 持久化并供运行拉起。
+    """
 
     def __init__(
         self,
+        data_dir: Path,
         runtime_dir: Path,
         log_cb: Callable[[str, str], None] | None = None,
         *,
         state_store: BridgeStateStore | None = None,
         official_sha256sums: Mapping[str, str] | None = None,
     ) -> None:
-        self._bin_dir = Path(runtime_dir) / "easytier" / EASYTIER_VERSION
+        self._runtime_dir = Path(runtime_dir)
+        self._bin_dir = Path(data_dir) / "easytier" / EASYTIER_VERSION
+        self._cache_dir = self._runtime_dir / "cache"
         self._bin_dir.mkdir(parents=True, exist_ok=True)
+        self._runtime_dir.mkdir(parents=True, exist_ok=True)
         self._log_cb = log_cb
         self._state_store = state_store
         self._official_sha256sums: Mapping[str, str] = (
@@ -137,6 +146,34 @@ class EasyTierBinaryManager:
     @property
     def bin_dir(self) -> Path:
         return self._bin_dir
+
+    @property
+    def cache_dir(self) -> Path:
+        return self._cache_dir
+
+    def _cleanup_runtime_dir(self, *, preserve_path: Path | None = None) -> None:
+        """在下载缓存与解包校验前清理 runtime_dir 内的历史残留项。"""
+        self._runtime_dir.mkdir(parents=True, exist_ok=True)
+        resolved_preserve = preserve_path.resolve() if preserve_path is not None else None
+        for entry in self._runtime_dir.iterdir():
+            if entry.name in _RUNTIME_PROTECTED_NAMES:
+                continue
+            if resolved_preserve is not None:
+                try:
+                    entry_resolved = entry.resolve()
+                except OSError:
+                    entry_resolved = entry
+                if resolved_preserve == entry_resolved or entry_resolved in resolved_preserve.parents:
+                    continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink(missing_ok=True)
+
+    def _cleanup_cache_dir(self) -> None:
+        """清理本次使用的临时缓存目录。"""
+        if self._cache_dir.exists():
+            shutil.rmtree(self._cache_dir, ignore_errors=True)
 
     @property
     def binary_path(self) -> Path:
@@ -154,17 +191,22 @@ class EasyTierBinaryManager:
     def expected_sha256(self) -> str | None:
         return self._official_sha256sums.get(self._asset_name)
 
-    def missing_runtime_files(self) -> list[str]:
-        """检查核心可执行文件与平台必需的同级运行库缺失项。"""
+    def _missing_runtime_files_in(self, directory: Path) -> list[str]:
+        """检查指定目录中核心可执行文件与平台必需的同级运行库缺失项。"""
         missing: list[str] = []
-        if not (self.binary_path.is_file() and self.binary_path.stat().st_size > 0):
+        binary_file = directory / self._binary_name
+        if not (binary_file.is_file() and binary_file.stat().st_size > 0):
             missing.append(self._binary_name)
         if os.name == "nt":
             for sidekick in _REQUIRED_WINDOWS_SIDEKICKS:
-                candidate = self._find_case_insensitive_file(self._bin_dir, sidekick)
+                candidate = self._find_case_insensitive_file(directory, sidekick)
                 if candidate is None or candidate.stat().st_size <= 0:
                     missing.append(sidekick)
         return missing
+
+    def missing_runtime_files(self) -> list[str]:
+        """检查核心可执行文件与平台必需的同级运行库缺失项。"""
+        return self._missing_runtime_files_in(self._bin_dir)
 
     def is_installed(self) -> bool:
         return len(self.missing_runtime_files()) == 0
@@ -227,7 +269,9 @@ class EasyTierBinaryManager:
         for tpl in DEFAULT_MIRROR_PREFIXES:
             urls.append(tpl.format(version=EASYTIER_VERSION, asset=self._asset_name))
 
-        tmp_zip = self._bin_dir / f"{self._asset_name}.download"
+        await asyncio.to_thread(self._cleanup_runtime_dir)
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp_zip = self._cache_dir / f"{self._asset_name}.download"
         last_error = "未能从任何镜像完成下载"
         timeout = aiohttp.ClientTimeout(total=300, connect=15, sock_read=30)
 
@@ -263,7 +307,7 @@ class EasyTierBinaryManager:
                             tmp_zip.unlink(missing_ok=True)
                             continue
                         self._download_state.phase = "extracting"
-                        extracted = await asyncio.to_thread(self.extract_zip_to_bin, tmp_zip)
+                        extracted = await asyncio.to_thread(self.extract_zip_to_bin, tmp_zip, clean_runtime=False)
                         await self._record_integrity_manifest(extracted)
                         tmp_zip.unlink(missing_ok=True)
                         self._download_state = DownloadTaskState(
@@ -284,6 +328,7 @@ class EasyTierBinaryManager:
                         tmp_zip.unlink(missing_ok=True)
         finally:
             tmp_zip.unlink(missing_ok=True)
+            await asyncio.to_thread(self._cleanup_cache_dir)
 
         self._download_state = DownloadTaskState(running=False, phase="failed", error=last_error)
 
@@ -320,49 +365,78 @@ class EasyTierBinaryManager:
             )
         return self.extract_zip_to_bin(source)
 
-    def extract_zip_to_bin(self, zip_path: Path) -> list[str]:
-        """从官方压缩包提取主程序、CLI 工具以及同级目录全部动态运行库。"""
-        extracted_names: list[str] = []
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            members = [info for info in zf.infolist() if not info.is_dir()]
-            core_member = next(
-                (info for info in members if PurePosixPath(info.filename).name.lower() == self._binary_name.lower()),
-                None,
-            )
-            if core_member is None:
-                raise ValueError(f"压缩包中未找到 {self._binary_name}")
+    def extract_zip_to_bin(self, zip_path: Path, *, clean_runtime: bool = True) -> list[str]:
+        """先在临时缓存目录解包并核验完整度，通过后再原子写入持久化运行目录。"""
+        if clean_runtime:
+            self._cleanup_runtime_dir(preserve_path=zip_path)
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        self._bin_dir.mkdir(parents=True, exist_ok=True)
+        staging_dir = self._cache_dir / f"stage-{secrets.token_hex(8)}"
+        staging_dir.mkdir(parents=True, exist_ok=False)
+        staged_names: list[str] = []
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                members = [info for info in zf.infolist() if not info.is_dir()]
+                core_member = next(
+                    (
+                        info
+                        for info in members
+                        if PurePosixPath(info.filename).name.lower() == self._binary_name.lower()
+                    ),
+                    None,
+                )
+                if core_member is None:
+                    raise ValueError(f"压缩包中未找到 {self._binary_name}")
 
-            core_parent = PurePosixPath(core_member.filename).parent
-            selected: list[zipfile.ZipInfo] = [core_member]
-            for info in members:
-                if info is core_member:
-                    continue
-                member_path = PurePosixPath(info.filename)
-                if member_path.parent != core_parent:
-                    continue
-                low_name = member_path.name.lower()
-                if low_name == self._cli_name.lower() or member_path.suffix.lower() in _WINDOWS_SIDEKICK_SUFFIXES:
-                    selected.append(info)
+                core_parent = PurePosixPath(core_member.filename).parent
+                selected: list[zipfile.ZipInfo] = [core_member]
+                for info in members:
+                    if info is core_member:
+                        continue
+                    member_path = PurePosixPath(info.filename)
+                    if member_path.parent != core_parent:
+                        continue
+                    low_name = member_path.name.lower()
+                    if low_name == self._cli_name.lower() or member_path.suffix.lower() in _WINDOWS_SIDEKICK_SUFFIXES:
+                        selected.append(info)
 
-            for info in selected:
-                safe_name = PurePosixPath(info.filename).name
-                if not safe_name or safe_name in {".", ".."} or "/" in safe_name or "\\" in safe_name:
-                    continue
-                low_name = safe_name.lower()
-                if low_name == self._binary_name.lower():
-                    target_name = self._binary_name
-                elif low_name == self._cli_name.lower():
-                    target_name = self._cli_name
-                else:
-                    target_name = safe_name
+                for info in selected:
+                    safe_name = PurePosixPath(info.filename).name
+                    if not safe_name or safe_name in {".", ".."} or "/" in safe_name or "\\" in safe_name:
+                        continue
+                    low_name = safe_name.lower()
+                    if low_name == self._binary_name.lower():
+                        target_name = self._binary_name
+                    elif low_name == self._cli_name.lower():
+                        target_name = self._cli_name
+                    else:
+                        target_name = safe_name
+                    staged_path = staging_dir / target_name
+                    with zf.open(info, "r") as src, staged_path.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    staged_names.append(target_name)
+
+            missing = self._missing_runtime_files_in(staging_dir)
+            if missing:
+                raise ValueError(f"压缩包缺少必需运行文件：{', '.join(missing)}")
+
+            extracted_names: list[str] = []
+            for target_name in staged_names:
+                staged_path = staging_dir / target_name
                 target = self._bin_dir / target_name
                 tmp_target = self._bin_dir / f".{target_name}.tmp"
-                with zf.open(info, "r") as src, tmp_target.open("wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                os.replace(tmp_target, target)
+                try:
+                    shutil.copyfile(staged_path, tmp_target)
+                    os.replace(tmp_target, target)
+                finally:
+                    tmp_target.unlink(missing_ok=True)
                 if target_name in {self._binary_name, self._cli_name}:
                     self._ensure_executable(target)
                 extracted_names.append(target_name)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            if clean_runtime and self._cache_dir.exists() and not any(self._cache_dir.iterdir()):
+                self._cache_dir.rmdir()
 
         missing = self.missing_runtime_files()
         if missing:

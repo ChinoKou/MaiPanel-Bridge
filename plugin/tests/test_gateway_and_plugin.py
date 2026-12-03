@@ -599,6 +599,7 @@ async def test_plugin_api_returns_structured_validation_errors(tmp_path: Path, m
             zf.writestr("pkg/Packet.dll", b"PACKET")
             zf.writestr("pkg/wintun.dll", b"WINTUN")
         plugin._binary_manager = EasyTierBinaryManager(
+            data_dir,
             runtime_dir,
             log_cb=plugin._log_ring.add,
             state_store=plugin._state_store,

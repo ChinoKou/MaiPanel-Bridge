@@ -77,6 +77,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
             self._state_store = BridgeStateStore(data_dir / "maipanel_bridge.sqlite3")
             self._crypto_store = BridgeCryptoStore(data_dir, self._state_store)
             self._binary_manager = EasyTierBinaryManager(
+                data_dir,
                 runtime_dir,
                 log_cb=self._log_ring.add,
                 state_store=self._state_store,

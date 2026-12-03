@@ -87,6 +87,7 @@ class EasyTierTunnelProcess:
             proxy_port=proxy_port,
             tunnel_flags=tunnel_flags,
         )
+        self._runtime_dir.mkdir(parents=True, exist_ok=True)
         self._config_path.write_text(toml_text, encoding="utf-8")
         try:
             os.chmod(self._config_path, 0o600)
@@ -171,6 +172,7 @@ class EasyTierTunnelProcess:
         for task in self._reader_tasks:
             task.cancel()
         self._reader_tasks.clear()
+        self._config_path.unlink(missing_ok=True)
         self._state = "stopped"
         self._started_at = None
         self._rpc_port = 0
