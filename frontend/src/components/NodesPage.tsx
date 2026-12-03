@@ -317,7 +317,7 @@ export function NodesPage({
   const [pollIntervalDraft, setPollIntervalDraft] = useState<string | null>(null);
   const [copiedSource, setCopiedSource] = useState(false);
 
-  const effectivePollEnabled = pollEnabledDraft ?? poll?.enabled ?? true;
+  const effectivePollEnabled = pollEnabledDraft ?? poll?.enabled ?? false;
   const effectivePollInterval = pollIntervalDraft ?? String(poll?.interval_minutes ?? 15);
   const pollDirty =
     poll !== null &&
