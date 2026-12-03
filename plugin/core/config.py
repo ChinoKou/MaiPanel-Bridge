@@ -123,7 +123,7 @@ class BridgeSettings(BaseModel):
     upstream_url: str = ""
     custom_mirror_url: str = ""
     log_level: Literal["ALL", "INFO", "WARN", "ERROR"] = "INFO"
-    nodes_poll_enabled: bool = True
+    nodes_poll_enabled: bool = False
     nodes_poll_interval_minutes: int = PydanticField(default=DEFAULT_POLL_INTERVAL_MINUTES, ge=5, le=1440)
     nodes_api_url: str = DEFAULT_PUBLIC_NODES_API_URL
     session_ttl_hours: int = PydanticField(default=DEFAULT_SESSION_TTL_HOURS, ge=1, le=2160)

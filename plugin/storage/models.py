@@ -49,7 +49,7 @@ class BridgeSettingsOrm(BridgeBase):
     upstream_url: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
     custom_mirror_url: Mapped[str] = mapped_column(String, nullable=False, default="", server_default="")
     log_level: Mapped[str] = mapped_column(String, nullable=False, default="INFO", server_default="INFO")
-    nodes_poll_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default="1")
+    nodes_poll_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     nodes_poll_interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15, server_default="15")
     nodes_api_url: Mapped[str] = mapped_column(
         String,

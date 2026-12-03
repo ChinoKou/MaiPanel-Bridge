@@ -1,10 +1,11 @@
 """国内节点目录解析轮询、EasyTier TOML 生成、CLI 遥测与脱敏日志测试。"""
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
-from plugin.core.config import TunnelFlags
+from plugin.core.config import BridgeSettings, TunnelFlags
 from plugin.core.logging import RedactedLogRing
 from plugin.storage import BridgeStateStore
 from plugin.tunnel import (
@@ -173,6 +174,55 @@ async def test_node_directory_seeds_db_and_replaces_on_live_sync(tmp_path: Path)
         assert restored["nodes"][0]["response_time_ms"] == 42
         assert restored["nodes"][0]["uptime_30d"] == 99.4
     finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_node_directory_disables_auto_polling_by_default(tmp_path: Path) -> None:
+    assert BridgeSettings().nodes_poll_enabled is False
+
+    store = BridgeStateStore(tmp_path / "default_poll.sqlite3")
+    fetch_calls = 0
+
+    async def counting_fetch(_url: str) -> object:
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return {
+            "data": {
+                "server_info": "测试目录",
+                "groups": [{"name": "国内", "node_ids": [10]}],
+                "nodes": {
+                    "items": [
+                        {
+                            "id": 10,
+                            "name": "wss://opt-in.example.invalid/",
+                            "address": "wss://opt-in.example.invalid/",
+                            "monitor_type": "easytier",
+                            "allow_relay": True,
+                            "is_online": True,
+                        }
+                    ]
+                },
+            }
+        }
+
+    directory = EasyTierNodeDirectory(fetcher=counting_fetch, retry_delay_seconds=0.01)
+    try:
+        await directory.initialize(store)
+        assert directory.poll_status_dict()["enabled"] is False
+        directory.start_polling()
+        await asyncio.sleep(0.05)
+        assert fetch_calls == 0
+
+        directory.update_poll_config(poll_enabled=True, poll_interval_minutes=15, api_url="")
+        for _ in range(20):
+            if fetch_calls >= 1:
+                break
+            await asyncio.sleep(0.02)
+        assert fetch_calls >= 1
+        assert directory.get_cached_nodes()["source"] == "live"
+    finally:
+        await directory.stop_polling()
         await store.close()
 
 

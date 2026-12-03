@@ -53,7 +53,7 @@ class EasyTierNodeDirectory:
         self._server_info = ""
         self._fetch_error = ""
 
-        self._poll_enabled = True
+        self._poll_enabled = False
         self._poll_interval_minutes = DEFAULT_POLL_INTERVAL_MINUTES
         self._api_url = DEFAULT_PUBLIC_NODES_API_URL
         self._poll_running = False
@@ -68,7 +68,7 @@ class EasyTierNodeDirectory:
         self,
         state_store: BridgeStateStore,
         *,
-        poll_enabled: bool = True,
+        poll_enabled: bool = False,
         poll_interval_minutes: int = DEFAULT_POLL_INTERVAL_MINUTES,
         api_url: str = DEFAULT_PUBLIC_NODES_API_URL,
     ) -> None:
