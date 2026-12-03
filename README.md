@@ -68,6 +68,21 @@
 
 <br />
 
+<h2><img src="docs/assets/sec-runtime.svg" width="30" height="30" align="absmiddle" alt="" />&nbsp;&nbsp;运行说明</h2>
+
+<p>为了在不开放公网端口的前提下让手机远程管理本机 MaiBot，插件会在你安装核心或启动服务后执行以下本机操作：</p>
+
+<ul>
+  <li><strong>下载并运行 EasyTier 程序</strong>：点击「下载安装」或「本地导入」时，插件先在临时目录校验官方压缩包，确认完整后把核心程序保存到插件数据目录并作为后台子进程运行，MaiBot 退出时自动一并结束；全程无需系统网卡驱动或管理员权限。</li>
+  <li><strong>开启本机回环转发入口</strong>：启动服务后会在本机回环地址（默认 <code>127.0.0.1:18443</code>）建立加密通道，仅放行已扫码授权设备的请求并转发到本机 MaiBot WebUI（会中转 WebUI 登录会话凭证），不会向公网直接暴露端口。</li>
+  <li><strong>外部下载与联网行为</strong>：手动点击「下载安装」时会访问内置加速镜像（<code>ghfast.top</code>、<code>gh-proxy.com</code>）或 GitHub 获取 EasyTier 官方发行包（可改为自定义镜像或离线本地导入）；公共节点目录默认使用内置列表，仅在你手动刷新或勾选开启定时同步后联网更新。</li>
+  <li><strong>本机文件读写范围</strong>：配置、已授权设备记录、加密证书与校验后的 EasyTier 核心存放在 <code>data/plugins/chinokou.maipanel-bridge/</code>；下载缓存与运行期隧道配置存放在 <code>temp/plugins/chinokou.maipanel-bridge/</code>；仅在使用「本地导入」时读取你手动填写的 <code>.zip</code> 文件路径。停用或卸载插件后，删除上述两个目录即可完整清理。</li>
+</ul>
+
+<p>如需了解配对流程、进程守护方式、官方校验清单与完整防护设计，请参阅 <a href="docs/architecture.md">架构与安全</a>。</p>
+
+<br />
+
 <h2><img src="docs/assets/sec-guide.svg" width="30" height="30" align="absmiddle" alt="" />&nbsp;&nbsp;使用指南</h2>
 
 <table>

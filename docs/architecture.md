@@ -79,12 +79,16 @@ sequenceDiagram
 | 入站请求验签与防重放 | `security/verifier.py` 核验 `X-MaiPanel-Device-Id`、`X-MaiPanel-Timestamp`、`X-MaiPanel-Nonce`、`X-MaiPanel-Signature`，对请求方法、路径与查询串、时间戳、Nonce 与请求体 SHA-256 验证 ECDSA P-256 签名，限制 ±120 秒时间差与 300 秒 / 4096 条 LRU Nonce 滑窗。 |
 | 设备级加密会话 | `security/session_cipher.py` 使用主密钥通过 HKDF-SHA256 按 `(device_id, session_version)` 派生独立密钥，以 AES-256-GCM 将上游 `maibot_session` 封装为 `mpbs1.` 密文。关闭设备授权、递增 `session_version` 或删除设备时旧凭证立即失效，同时断开活跃 WebSocket（关闭码 `4001`）。 |
 | 上游边界与限流 | `gateway/upstream.py` 仅允许本机回环上游地址；保存自定义上游与配对完成前探测 `/api/webui/health` 确认服务为 `MaiBot WebUI`，并检测 `webui.allowed_ips` 是否放行 `127.0.0.1`。配对握手限流（60 秒 10 次失败），登录核验限流（300 秒 3 次失败），阶段 2 连续 3 次失败自动作废配对码。 |
-| 二进制完整性复核 | `tunnel/binary_manager.py` 内置 17 个平台 EasyTier 官方发行包 SHA-256 校验清单（版本由 `EASYTIER_VERSION` 定义），安装时校验压缩包并在数据库记录提取文件摘要，每次启动核心与调用 `easytier-cli` 采集遥测前复核磁盘文件。 |
+| 二进制完整性复核 | `tunnel/binary_manager.py` 内置 17 个平台 EasyTier 官方发行包 SHA-256 校验清单（版本由 `EASYTIER_VERSION` 定义）；下载缓存、整包校验与解压暂存限定在 `runtime_dir/cache/`，核验完整后原子写入 `data_dir/easytier/<version>/` 持久化运行并在数据库记录提取文件摘要，每次启动核心与调用 `easytier-cli` 采集遥测前复核磁盘文件。 |
+| 宿主机行为与外联边界 | 仅声明并调用宿主 `config.get` 能力。进程守护通过 `ctypes` 绑定 Windows JobObject 或 Linux `prctl(PR_SET_PDEATHSIG)`，使子进程随宿主退出自动终止。外联请求仅涉及手动下载核心时的加速镜像（`ghfast.top`、`gh-proxy.com`、`github.com` 或自定义镜像）、用户手动刷新或主动开启定时同步后的节点目录接口以及所选隧道节点；本地导入仅读取管理员显式输入的 `.zip` 文件路径并强制核对官方 SHA-256。 |
 | 日志脱敏 | `core/logging.py` 提供 500 条容量内存日志环 `RedactedLogRing`，禁止明文记录 `network_secret`、`maibot_session`、`webui_token` 与 `X-MaiPanel-*` 签名请求头。 |
 
 ## 4. 持久化与默认配置
 
-根目录 `config.toml` 仅保存 `[plugin]` 启用开关与配置版本号。全部业务配置、隧道身份、设备记录、节点选择、公共节点缓存与核心完整性清单统一存储在插件数据目录的 `maipanel_bridge.sqlite3`（SQLite WAL 模式，文件权限 `0600`）。
+根目录 `config.toml` 仅保存 `[plugin]` 启用开关与配置版本号。插件读写路径全部来自 MaiBot 宿主注入的 `ctx.paths`：
+
+- **持久化数据目录**（`data/plugins/chinokou.maipanel-bridge/`）：保存统一状态库 `maipanel_bridge.sqlite3`（SQLite WAL 模式，文件权限 `0600`，涵盖全部业务配置、隧道身份、设备记录、节点选择、公共节点缓存与核心完整性清单）、自签名网关证书与私钥（`tls_cert.pem`、`tls_key.pem`），以及校验通过的 EasyTier 运行目录（`easytier/<version>/`）。
+- **运行时临时目录**（`temp/plugins/chinokou.maipanel-bridge/`）：仅用于核心下载与解包暂存缓存（每次使用前自动清理历史残留，校验完成后立即移除 `cache/`）以及隧道启动期间动态生成的 `easytier_host.toml`（文件权限 `0600`，停止服务时自动清理）。
 
 | 配置项 | 默认值 | 有效范围与说明 |
 | --- | --- | --- |
@@ -96,7 +100,7 @@ sequenceDiagram
 | `custom_mirror_url` | 留空 | 可选自定义 EasyTier 下载镜像前缀或 `.zip` 地址，留空使用内置多镜像 |
 | `log_level` | `INFO` | `ALL`、`INFO`、`WARN`、`ERROR` |
 | `session_ttl_hours` | `168`（7 天） | `1` ~ `2160` 小时，到期后客户端需重新登录验证 |
-| `nodes_poll_enabled` | `true` | 是否开启节点目录后台定时同步 |
+| `nodes_poll_enabled` | `false` | 是否开启节点目录后台定时同步（默认关闭，用户手动勾选后启用） |
 | `nodes_poll_interval_minutes` | `15` | `5` ~ `1440` 分钟 |
 | `nodes_api_url` | `https://ruixuan.online/uptime/easytierv2/api/nodes?page=1&per_page=100` | 节点监测目录上游 API 地址 |
 | `tunnel_flags.default_protocol` | `tcp` | `tcp`、`udp`、`wg`、`ws`、`wss` |
