@@ -41,12 +41,13 @@ flowchart LR
 
 配对码采用 `MPB1:` 前缀的 Base45 紧凑二进制封包，包含网络标识、网络密钥、网关 TLS 证书 SHA-256 指纹、16 字节一次性 `pair_token`、节点列表（1 ~ 16 个），以及当非默认时附加的自定义虚拟 IPv4、端口、SNI 主机名与 5 字节 `TunnelFlags`。
 
-网关保留四个内部管理端点（其余路径全部经设备验签与会话翻译转发至本机 MaiBot WebUI）：
+网关保留五个内部管理端点（其余路径全部经设备验签与会话翻译转发至本机 MaiBot WebUI）：
 
 - `POST /_bridge/v1/pair/begin`：阶段 1 握手与设备公钥归属核验，成功后下发运行时配置并延长登录窗口 300 秒。
 - `POST /_bridge/v1/pair/complete`：阶段 2 WebUI 访问令牌核验，成功后将设备写入已授权表并签发 `mpbs1.` 加密会话凭证。
 - `POST /_bridge/v1/pair/cancel`：客户端主动终止当前配对流程并作废配对码。
 - `GET /_bridge/v1/profile`：经已授权设备签名验证后，向客户端下发宿主机当前节点列表与 `TunnelFlags`。
+- `POST /_bridge/v1/telemetry`：经已授权设备签名验证后，接收在线 MaiPanel 客户端上报的本地节点与直连隧道明细（最大请求体 32 KiB，仅暂存于网关内存 45 秒 TTL 缓存，停止服务或撤销设备时立即清除），并在响应体中直接回传宿主机融合后的完整 `topology`，使插件面板与手机端在单次往返内共享两端链路状态。
 
 ```mermaid
 sequenceDiagram
@@ -81,6 +82,7 @@ sequenceDiagram
 | 上游边界与限流 | `gateway/upstream.py` 仅允许本机回环上游地址；保存自定义上游与配对完成前探测 `/api/webui/health` 确认服务为 `MaiBot WebUI`，并检测 `webui.allowed_ips` 是否放行 `127.0.0.1`。配对握手限流（60 秒 10 次失败），登录核验限流（300 秒 3 次失败），阶段 2 连续 3 次失败自动作废配对码。 |
 | 二进制完整性复核 | `tunnel/binary_manager.py` 内置 17 个平台 EasyTier 官方发行包 SHA-256 校验清单（版本由 `EASYTIER_VERSION` 定义）；下载缓存、整包校验与解压暂存限定在 `runtime_dir/cache/`，核验完整后原子写入 `data_dir/easytier/<version>/` 持久化运行并在数据库记录提取文件摘要，每次启动核心与调用 `easytier-cli` 采集遥测前复核磁盘文件。 |
 | 宿主机行为与外联边界 | 仅声明并调用宿主 `config.get` 能力。进程守护通过 `ctypes` 绑定 Windows JobObject 或 Linux `prctl(PR_SET_PDEATHSIG)`，使子进程随宿主退出自动终止。外联请求仅涉及手动下载核心时的加速镜像（`ghfast.top`、`gh-proxy.com`、`github.com` 或自定义镜像）、用户手动刷新或主动开启定时同步后的节点目录接口以及所选隧道节点；本地导入仅读取管理员显式输入的 `.zip` 文件路径并强制核对官方 SHA-256。 |
+| 拓扑遥测聚合 | `tunnel/runner.py` 并发调用 `easytier-cli` 的 `node`、`-v peer`、`connector` 与 `peer-center` 四个子命令，由 `tunnel/topology.py` 合并宿主机物理连接明细、全网 PeerCenter 邻接延迟表、OSPF 路由跳链与客户端经 `/_bridge/v1/telemetry` 上报的链路状态，随概览接口输出完整拓扑图。 |
 | 日志脱敏 | `core/logging.py` 提供 500 条容量内存日志环 `RedactedLogRing`，禁止明文记录 `network_secret`、`maibot_session`、`webui_token` 与 `X-MaiPanel-*` 签名请求头。 |
 
 ## 4. 持久化与默认配置
