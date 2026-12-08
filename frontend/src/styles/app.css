@@ -32,6 +32,11 @@
   --mpb-proto-ws: #0e7490;
   --mpb-proto-txt: #a16207;
   --mpb-proto-wg: #be185d;
+  --mpb-lat-1: #168a56;
+  --mpb-lat-2: #0d8282;
+  --mpb-lat-3: #b4690e;
+  --mpb-lat-4: #c85212;
+  --mpb-lat-5: #c93b32;
   --mpb-term-bg: #141916;
   --mpb-term-fg: #dce5df;
   --mpb-term-border: #26312a;
@@ -61,6 +66,11 @@ html.dark {
   --mpb-proto-ws: #22d3ee;
   --mpb-proto-txt: #facc15;
   --mpb-proto-wg: #f472b6;
+  --mpb-lat-1: #34d399;
+  --mpb-lat-2: #2dd4bf;
+  --mpb-lat-3: #fbbf24;
+  --mpb-lat-4: #fb923c;
+  --mpb-lat-5: #f87171;
   --mpb-term-bg: #0e1210;
   --mpb-term-fg: #d5e0d8;
   --mpb-term-border: #232d27;

@@ -257,7 +257,7 @@ export function App() {
       } finally {
         inFlight = false;
       }
-    }, 5000);
+    }, 2000);
     return () => window.clearInterval(timer);
   }, [hostAvailable, isBridgeRunning, route, activePairing, syncOverview]);
 

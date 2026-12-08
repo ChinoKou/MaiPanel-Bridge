@@ -1,6 +1,7 @@
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 
+import { NetworkTopologyGraph } from "@/components/NetworkTopologyGraph";
 import { TunnelTopologyCard } from "@/components/TunnelTopologyCard";
 import { formatNatTypeLabel, formatShortVersion, formatUptime } from "@/lib/format";
 import type { BridgeOverview, RouteKey, ServiceState } from "@/types/bridge";
@@ -132,6 +133,8 @@ export function OverviewPage({ overview, onCopyOverlay, onNavigate }: OverviewPa
       </section>
 
       <TunnelTopologyCard overview={overview} onNavigate={onNavigate} />
+
+      <NetworkTopologyGraph overview={overview} onNavigate={onNavigate} />
     </div>
   );
 }

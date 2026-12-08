@@ -93,6 +93,7 @@ export interface TunnelConnector {
 }
 
 export interface TunnelPeer {
+  peer_id: number;
   ipv4: string;
   hostname: string;
   is_local: boolean;
@@ -106,6 +107,85 @@ export interface TunnelPeer {
   tunnel_proto: string;
   nat_type: string;
   version: string;
+}
+
+export interface TopologyConnDetail {
+  conn_id: string;
+  tunnel_type: string;
+  local_addr: string;
+  remote_addr: string;
+  latency_ms: number | null;
+  loss_rate: number | null;
+  rx_bytes: number;
+  tx_bytes: number;
+  rx_packets: number;
+  tx_packets: number;
+  is_client: boolean;
+  fec_active: boolean;
+  fec_tx_sources: number;
+  fec_tx_repairs: number;
+  fec_rx_sources: number;
+  fec_rx_repairs: number;
+  fec_recovered: number;
+}
+
+export interface TopologyNode {
+  id: string;
+  role: "host" | "relay" | "client";
+  peer_id: number | null;
+  label: string;
+  hostname: string;
+  device_id: string | null;
+  ipv4: string;
+  version: string;
+  udp_nat_type: string;
+  tcp_nat_type: string;
+  status: "online" | "connecting" | "disconnected";
+  is_public_server: boolean;
+  avoid_relay_data: boolean;
+  active_ws_count: number;
+  telemetry_source: "host_cli" | "peer_center" | "client_report" | "connector";
+}
+
+export interface TopologyEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: "p2p_direct" | "relay_link" | "client_mesh" | "connector_pending";
+  is_active_path: boolean;
+  is_latency_first_path: boolean;
+  latency_ms: number | null;
+  forward_latency_ms: number | null;
+  reverse_latency_ms: number | null;
+  loss_rate: number | null;
+  protocols: string[];
+  rx_bytes: number | null;
+  tx_bytes: number | null;
+  conn_count: number;
+  fec_active: boolean;
+  conns: TopologyConnDetail[];
+  metrics_source: "host_direct" | "client_report" | "peer_center_only" | "connector";
+}
+
+export interface TopologyRoutePath {
+  target_node_id: string;
+  mode: "p2p" | "relay";
+  hop_node_ids: string[];
+  cost: number;
+  path_latency_ms: number | null;
+  latency_first_hop_node_ids: string[];
+  latency_first_cost: number | null;
+  latency_first_ms: number | null;
+}
+
+export interface TopologyGraph {
+  available: boolean;
+  host_node_id: string;
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+  routes: TopologyRoutePath[];
+  client_report_count: number;
+  collected_at: number;
 }
 
 export interface TunnelTelemetrySummary {
@@ -129,6 +209,7 @@ export interface TunnelTelemetry {
   connectors: TunnelConnector[];
   peers: TunnelPeer[];
   summary: TunnelTelemetrySummary;
+  topology?: TopologyGraph;
   collected_at: number;
   error: string;
 }
