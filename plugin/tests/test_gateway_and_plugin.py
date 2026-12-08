@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from plugin.core.config import TunnelFlags
 from plugin.core.logging import RedactedLogRing
+from plugin.core.schemas import TopologyGraphDict
 from plugin.gateway import BridgeProxyServer, UpstreamTarget, resolve_webui_upstream
 from plugin.gateway.proxy_server import evaluate_upstream_verify_response
 from plugin.main import create_plugin
@@ -630,3 +631,139 @@ async def test_plugin_api_returns_structured_validation_errors(tmp_path: Path, m
         assert "回环" in str(invalid_upstream["error"])
     finally:
         await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+async def test_gateway_client_telemetry_endpoint_auth_and_ttl(tmp_path: Path) -> None:
+    state_store = BridgeStateStore(tmp_path / "telemetry_gw.sqlite3")
+    crypto_store = BridgeCryptoStore(tmp_path, state_store)
+    log_ring = RedactedLogRing()
+    sample_topology: TopologyGraphDict = {
+        "available": True,
+        "host_node_id": "peer:1001",
+        "nodes": [
+            {
+                "id": "peer:1001",
+                "role": "host",
+                "peer_id": 1001,
+                "label": "HostPC",
+                "hostname": "HostPC",
+                "device_id": None,
+                "ipv4": "10.168.126.1",
+                "version": "2.7.1",
+                "udp_nat_type": "FullCone",
+                "tcp_nat_type": "FullCone",
+                "status": "online",
+                "is_public_server": False,
+                "avoid_relay_data": False,
+                "active_ws_count": 1,
+                "telemetry_source": "host_cli",
+            }
+        ],
+        "edges": [],
+        "routes": [],
+        "client_report_count": 1,
+        "collected_at": 1700000000.0,
+    }
+
+    async def _fake_topology_provider() -> TopologyGraphDict | None:
+        return sample_topology
+
+    proxy = BridgeProxyServer(
+        crypto_store=crypto_store,
+        log_ring=log_ring,
+        upstream_resolver=lambda: UpstreamTarget(base_url="http://127.0.0.1:8001", source="auto"),
+        server_name_provider=lambda: "MaiBot-Test",
+        topology_provider=_fake_topology_provider,
+    )
+    await crypto_store.initialize()
+    port = await proxy.start(bind_host="127.0.0.1", port=0)
+    base_url = f"https://127.0.0.1:{port}"
+
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+
+    device_key = ec.generate_private_key(ec.SECP256R1())
+    pub_spki_b64 = base64.b64encode(
+        device_key.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+    ).decode("ascii")
+
+    try:
+        # 走正规状态存储写入已授权设备
+        from plugin.storage.models import AuthorizedDeviceRecord
+
+        await state_store.upsert_device(
+            AuthorizedDeviceRecord(
+                device_id="mp-dev-tel-1",
+                device_name="Pixel 9",
+                public_key_spki_b64=pub_spki_b64,
+                created_at=1000.0,
+                last_seen_at=1000.0,
+                revoked=False,
+            )
+        )
+        # 刷新 crypto_store 内存设备表
+        crypto_store._initialized = False
+        await crypto_store.initialize()
+
+        payload_bytes = json.dumps(
+            {
+                "local_peer_id": 4001,
+                "local_virtual_ipv4": "10.168.126.9",
+                "local_udp_nat_type": "Symmetric",
+                "local_tcp_nat_type": "Symmetric",
+                "route_mode": "relay",
+                "host_next_hop_peer_id": 2001,
+                "direct_links": [
+                    {
+                        "remote_peer_id": 2001,
+                        "remote_hostname": "PublicServer_hz",
+                        "remote_ipv4": "",
+                        "is_public_server": True,
+                        "tunnel_protos": ["wss"],
+                        "latency_ms": 22.0,
+                        "loss_rate": 0.01,
+                        "rx_bytes": 1200,
+                        "tx_bytes": 3400,
+                        "fec_active": True,
+                    }
+                ],
+            }
+        ).encode("utf-8")
+
+        async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_ctx)) as client:
+            # 未签名请求被拒绝
+            async with client.post(f"{base_url}/_bridge/v1/telemetry", data=payload_bytes) as resp:
+                assert resp.status == 403
+
+            # 正常签名请求入缓存
+            headers = _sign_headers(
+                device_key,
+                "mp-dev-tel-1",
+                "POST",
+                "/_bridge/v1/telemetry",
+                body_bytes=payload_bytes,
+                extra_headers={"Content-Type": "application/json"},
+            )
+            async with client.post(f"{base_url}/_bridge/v1/telemetry", data=payload_bytes, headers=headers) as resp:
+                assert resp.status == 200
+                body = await resp.json()
+                assert body["ok"] is True
+                assert body["topology"]["available"] is True
+                assert body["topology"]["host_node_id"] == "peer:1001"
+
+            snapshot = proxy.snapshot_client_telemetry()
+            assert "mp-dev-tel-1" in snapshot
+            assert snapshot["mp-dev-tel-1"]["local_peer_id"] == 4001
+            assert snapshot["mp-dev-tel-1"]["direct_links"][0]["tunnel_protos"] == ["wss"]
+
+            # 超过 TTL 后自动过期清除
+            expired_snapshot = proxy.snapshot_client_telemetry(now=time.time() + 120.0)
+            assert expired_snapshot == {}
+    finally:
+        await proxy.stop()
+        await state_store.close()

@@ -5,12 +5,12 @@ import json
 import os
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 
 from ..core.config import TunnelFlags
 from ..core.logging import RedactedLogRing
-from ..core.schemas import TunnelTelemetryDict
+from ..core.schemas import ClientTelemetryReportDict, DeviceSummaryDict, TunnelTelemetryDict
 from .process_guard import _WindowsJobGuard, allocate_loopback_port, linux_set_pdeathsig
 from .telemetry import parse_cli_telemetry
 from .toml_builder import build_host_easytier_toml
@@ -19,7 +19,7 @@ from .toml_builder import build_host_easytier_toml
 class EasyTierTunnelProcess:
     """管理宿主机 easytier-core 子进程的启停、RPC 遥测采集与输出记录。"""
 
-    _TELEMETRY_CACHE_TTL = 1.5
+    _TELEMETRY_CACHE_TTL = 0.4
 
     def __init__(self, runtime_dir: Path, log_ring: RedactedLogRing) -> None:
         self._runtime_dir = Path(runtime_dir)
@@ -33,8 +33,8 @@ class EasyTierTunnelProcess:
         self._last_error = ""
         self._started_at: float | None = None
         self._rpc_port = 0
-        self._telemetry_cache: TunnelTelemetryDict | None = None
-        self._telemetry_cached_at = 0.0
+        self._cli_cache: tuple[object | None, object | None, object | None, object | None] | None = None
+        self._cli_cached_at = 0.0
 
     @property
     def state(self) -> str:
@@ -98,8 +98,8 @@ class EasyTierTunnelProcess:
         self._rpc_port = rpc_port
         self._state = "starting"
         self._last_error = ""
-        self._telemetry_cache = None
-        self._telemetry_cached_at = 0.0
+        self._cli_cache = None
+        self._cli_cached_at = 0.0
 
         work_dir = str(binary_path.parent)
         cmd = [
@@ -176,16 +176,19 @@ class EasyTierTunnelProcess:
         self._state = "stopped"
         self._started_at = None
         self._rpc_port = 0
-        self._telemetry_cache = None
-        self._telemetry_cached_at = 0.0
+        self._cli_cache = None
+        self._cli_cached_at = 0.0
 
     async def collect_telemetry(
         self,
         cli_path: Path | None,
         *,
         cli_verifier: Callable[[], Awaitable[bool]] | None = None,
+        devices: Sequence[DeviceSummaryDict] = (),
+        active_ws_counts: Mapping[str, int] | None = None,
+        client_reports: Mapping[str, ClientTelemetryReportDict] | None = None,
     ) -> TunnelTelemetryDict:
-        """通过 easytier-cli 查询运行中 EasyTier 实例的实时节点、连接器与对等端状态。"""
+        """通过 easytier-cli 查询运行中 EasyTier 实例的实时节点、连接器、PeerCenter 与路由遥测。"""
         cli_ready = cli_path is not None and cli_path.is_file() and cli_path.stat().st_size > 0
         uptime = self.uptime_seconds()
         if self.state != "running" or self._rpc_port <= 0:
@@ -196,6 +199,9 @@ class EasyTierTunnelProcess:
                 uptime_seconds=0.0,
                 rpc_port=0,
                 cli_available=cli_ready,
+                devices=devices,
+                active_ws_counts=active_ws_counts,
+                client_reports=client_reports,
             )
 
         if not cli_ready or cli_path is None:
@@ -207,6 +213,9 @@ class EasyTierTunnelProcess:
                 rpc_port=self._rpc_port,
                 cli_available=False,
                 error="未检测到 easytier-cli，请在「核心与日志」重新下载或导入官方压缩包以启用隧道实时遥测",
+                devices=devices,
+                active_ws_counts=active_ws_counts,
+                client_reports=client_reports,
             )
 
         if cli_verifier is not None and not await cli_verifier():
@@ -218,44 +227,49 @@ class EasyTierTunnelProcess:
                 rpc_port=self._rpc_port,
                 cli_available=False,
                 error="easytier-cli 完整性校验未通过，已拒绝执行遥测查询，请重新下载或导入官方压缩包",
+                devices=devices,
+                active_ws_counts=active_ws_counts,
+                client_reports=client_reports,
             )
 
         now = time.time()
-        if self._telemetry_cache is not None and (now - self._telemetry_cached_at) < self._TELEMETRY_CACHE_TTL:
-            return {
-                **self._telemetry_cache,
-                "uptime_seconds": round(uptime, 1),
-            }
+        if self._cli_cache is not None and (now - self._cli_cached_at) < self._TELEMETRY_CACHE_TTL:
+            node_data, peer_data, conn_data, peer_center_data = self._cli_cache
+        else:
+            node_data, peer_data, conn_data, peer_center_data = await asyncio.gather(
+                self._invoke_cli_json(cli_path, ["-o", "json", "node"]),
+                self._invoke_cli_json(cli_path, ["-v", "peer"]),
+                self._invoke_cli_json(cli_path, ["-o", "json", "connector"]),
+                self._invoke_cli_json(cli_path, ["-o", "json", "peer-center"]),
+            )
+            if peer_data is None:
+                peer_data = await self._invoke_cli_json(cli_path, ["-o", "json", "peer"])
+            self._cli_cache = (node_data, peer_data, conn_data, peer_center_data)
+            self._cli_cached_at = time.time()
 
-        node_data, peer_data, conn_data = await asyncio.gather(
-            self._invoke_cli_json(cli_path, "node"),
-            self._invoke_cli_json(cli_path, "peer"),
-            self._invoke_cli_json(cli_path, "connector"),
-        )
         err_msg = ""
         if node_data is None and peer_data is None and conn_data is None:
             err_msg = "EasyTier 本地 RPC 暂未返回遥测数据，正在等待隧道初始化"
-        snapshot = parse_cli_telemetry(
+        return parse_cli_telemetry(
             node_payload=node_data,
             peer_payload=peer_data,
             connector_payload=conn_data,
+            peer_center_payload=peer_center_data,
             uptime_seconds=uptime,
             rpc_port=self._rpc_port,
             cli_available=True,
             error=err_msg,
+            devices=devices,
+            active_ws_counts=active_ws_counts,
+            client_reports=client_reports,
         )
-        self._telemetry_cache = snapshot
-        self._telemetry_cached_at = time.time()
-        return snapshot
 
-    async def _invoke_cli_json(self, cli_path: Path, subcommand: str) -> object | None:
+    async def _invoke_cli_json(self, cli_path: Path, args: Sequence[str]) -> object | None:
         cmd = [
             str(cli_path),
             "-p",
             f"127.0.0.1:{self._rpc_port}",
-            "-o",
-            "json",
-            subcommand,
+            *args,
         ]
         try:
             if sys.platform == "win32":

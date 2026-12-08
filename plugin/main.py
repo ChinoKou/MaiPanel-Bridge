@@ -24,6 +24,8 @@ from .core.schemas import (
     RuntimeBridgeProfileDict,
     SettingsSavedDict,
     StatusTone,
+    TopologyGraphDict,
+    TunnelTelemetryDict,
 )
 from .gateway.proxy_server import BridgeProxyServer, probe_upstream_identity
 from .gateway.upstream import UpstreamTarget, resolve_webui_upstream
@@ -90,6 +92,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
                 server_name_provider=lambda: self._cached_bot_name,
                 runtime_profile_provider=self._runtime_profile_snapshot,
                 session_ttl_hours_provider=lambda: self._settings.session_ttl_hours,
+                topology_provider=self._snapshot_bridge_topology,
             )
         assert self._crypto_store is not None
         assert self._state_store is not None
@@ -113,6 +116,31 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
 
     def _effective_peers(self) -> list[str]:
         return normalize_peer_list([*self._selected_peers, *self._custom_peers], limit=16)
+
+    async def _collect_bridge_telemetry(
+        self,
+        *,
+        devices: list[DeviceSummaryDict] | None = None,
+    ) -> TunnelTelemetryDict:
+        assert self._crypto_store is not None
+        assert self._binary_manager is not None
+        assert self._tunnel is not None
+        resolved_devices = devices if devices is not None else self._crypto_store.list_devices()
+        active_ws_counts = self._proxy.active_ws_counts_by_device() if self._proxy is not None else {}
+        client_reports = self._proxy.snapshot_client_telemetry() if self._proxy is not None else {}
+        return await self._tunnel.collect_telemetry(
+            self._binary_manager.cli_path,
+            cli_verifier=self._binary_manager.verify_cli_integrity,
+            devices=resolved_devices,
+            active_ws_counts=active_ws_counts,
+            client_reports=client_reports,
+        )
+
+    async def _snapshot_bridge_topology(self) -> TopologyGraphDict | None:
+        if self._tunnel is None or self._tunnel.state != "running":
+            return None
+        telemetry = await self._collect_bridge_telemetry()
+        return telemetry["topology"]
 
     async def _refresh_host_context(self) -> UpstreamTarget:
         http_host: object = None
@@ -297,10 +325,8 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
             if pairing is not None
             else None
         )
-        telemetry = await self._tunnel.collect_telemetry(
-            self._binary_manager.cli_path,
-            cli_verifier=self._binary_manager.verify_cli_integrity,
-        )
+        devices = self._crypto_store.list_devices()
+        telemetry = await self._collect_bridge_telemetry(devices=devices)
         cached_nodes = self._node_directory.get_cached_nodes(only_online=False)
         return {
             "state": self._service_state_label(),
@@ -312,7 +338,7 @@ class MaiPanelBridgePlugin(MaiBotPlugin):
             "effective_peers": peers,
             "relay_warning": self._node_directory.relay_warning_for(self._selected_peers, self._custom_peers),
             "active_device_count": self._crypto_store.active_device_count(),
-            "devices": self._crypto_store.list_devices(),
+            "devices": devices,
             "upstream": {
                 "base_url": self._cached_upstream.base_url,
                 "source": self._cached_upstream.source,

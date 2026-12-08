@@ -98,6 +98,7 @@ class TunnelConnectorDict(TypedDict):
 
 
 class TunnelPeerDict(TypedDict):
+    peer_id: int
     ipv4: str
     hostname: str
     is_local: bool
@@ -111,6 +112,110 @@ class TunnelPeerDict(TypedDict):
     tunnel_proto: str
     nat_type: str
     version: str
+
+
+class ClientReportedLinkDict(TypedDict):
+    remote_peer_id: int | None
+    remote_hostname: str
+    remote_ipv4: str
+    is_public_server: bool
+    tunnel_protos: list[str]
+    latency_ms: float | None
+    loss_rate: float | None
+    rx_bytes: int
+    tx_bytes: int
+    fec_active: bool
+
+
+class ClientTelemetryReportDict(TypedDict):
+    device_id: str
+    local_peer_id: int | None
+    local_virtual_ipv4: str
+    local_udp_nat_type: str
+    local_tcp_nat_type: str
+    route_mode: Literal["p2p", "relay", "connecting"]
+    host_next_hop_peer_id: int | None
+    direct_links: list[ClientReportedLinkDict]
+    reported_at: float
+
+
+class TopologyConnDetailDict(TypedDict):
+    conn_id: str
+    tunnel_type: str
+    local_addr: str
+    remote_addr: str
+    latency_ms: float | None
+    loss_rate: float | None
+    rx_bytes: int
+    tx_bytes: int
+    rx_packets: int
+    tx_packets: int
+    is_client: bool
+    fec_active: bool
+    fec_tx_sources: int
+    fec_tx_repairs: int
+    fec_rx_sources: int
+    fec_rx_repairs: int
+    fec_recovered: int
+
+
+class TopologyNodeDict(TypedDict):
+    id: str
+    role: Literal["host", "relay", "client"]
+    peer_id: int | None
+    label: str
+    hostname: str
+    device_id: str | None
+    ipv4: str
+    version: str
+    udp_nat_type: str
+    tcp_nat_type: str
+    status: Literal["online", "connecting", "disconnected"]
+    is_public_server: bool
+    avoid_relay_data: bool
+    active_ws_count: int
+    telemetry_source: Literal["host_cli", "peer_center", "client_report", "connector"]
+
+
+class TopologyEdgeDict(TypedDict):
+    id: str
+    source: str
+    target: str
+    kind: Literal["p2p_direct", "relay_link", "client_mesh", "connector_pending"]
+    is_active_path: bool
+    is_latency_first_path: bool
+    latency_ms: float | None
+    forward_latency_ms: float | None
+    reverse_latency_ms: float | None
+    loss_rate: float | None
+    protocols: list[str]
+    rx_bytes: int | None
+    tx_bytes: int | None
+    conn_count: int
+    fec_active: bool
+    conns: list[TopologyConnDetailDict]
+    metrics_source: Literal["host_direct", "client_report", "peer_center_only", "connector"]
+
+
+class TopologyRoutePathDict(TypedDict):
+    target_node_id: str
+    mode: Literal["p2p", "relay"]
+    hop_node_ids: list[str]
+    cost: int
+    path_latency_ms: float | None
+    latency_first_hop_node_ids: list[str]
+    latency_first_cost: int | None
+    latency_first_ms: float | None
+
+
+class TopologyGraphDict(TypedDict):
+    available: bool
+    host_node_id: str
+    nodes: list[TopologyNodeDict]
+    edges: list[TopologyEdgeDict]
+    routes: list[TopologyRoutePathDict]
+    client_report_count: int
+    collected_at: float
 
 
 class TunnelTelemetrySummaryDict(TypedDict):
@@ -134,6 +239,7 @@ class TunnelTelemetryDict(TypedDict):
     connectors: list[TunnelConnectorDict]
     peers: list[TunnelPeerDict]
     summary: TunnelTelemetrySummaryDict
+    topology: TopologyGraphDict
     collected_at: float
     error: str
 

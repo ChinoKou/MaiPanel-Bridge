@@ -4,17 +4,23 @@ import asyncio
 import json
 import ssl
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
+from typing import Literal
 
 import aiohttp
 from aiohttp import web
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..core.config import DEFAULT_OVERLAY_HOST, DEFAULT_SESSION_TTL_HOURS, TunnelFlags
 from ..core.logging import RedactedLogRing
-from ..core.schemas import RuntimeBridgeProfileDict
+from ..core.schemas import (
+    ClientReportedLinkDict,
+    ClientTelemetryReportDict,
+    RuntimeBridgeProfileDict,
+    TopologyGraphDict,
+)
 from ..security.rate_limit import SlidingWindowRateLimiter
 from ..security.session_cipher import (
     SessionCipherError,
@@ -66,6 +72,8 @@ _COOKIE_STRIP_ON_INVALID_PATHS: frozenset[str] = frozenset(
 
 _SESSION_COOKIE_NAME = "maibot_session"
 _UPSTREAM_IDENTITY_SERVICE = "MaiBot WebUI"
+_CLIENT_TELEMETRY_TTL_SECONDS = 45.0
+_CLIENT_TELEMETRY_MAX_BYTES = 32 * 1024
 
 
 class _PairBeginRequest(BaseModel):
@@ -91,6 +99,33 @@ class _PairCancelRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     pair_token: str = ""
+
+
+class _ClientReportedLinkPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    remote_peer_id: int | None = None
+    remote_hostname: str = Field(default="", max_length=128)
+    remote_ipv4: str = Field(default="", max_length=64)
+    is_public_server: bool = False
+    tunnel_protos: list[str] = Field(default_factory=list, max_length=8)
+    latency_ms: float | None = Field(default=None, ge=0.0, le=60000.0)
+    loss_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    rx_bytes: int = Field(default=0, ge=0)
+    tx_bytes: int = Field(default=0, ge=0)
+    fec_active: bool = False
+
+
+class _ClientTelemetryReportPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    local_peer_id: int | None = None
+    local_virtual_ipv4: str = Field(default="", max_length=64)
+    local_udp_nat_type: str = Field(default="Unknown", max_length=64)
+    local_tcp_nat_type: str = Field(default="Unknown", max_length=64)
+    route_mode: Literal["p2p", "relay", "connecting"] = "connecting"
+    host_next_hop_peer_id: int | None = None
+    direct_links: list[_ClientReportedLinkPayload] = Field(default_factory=list, max_length=32)
 
 
 @dataclass(eq=False)
@@ -265,6 +300,7 @@ class BridgeProxyServer:
         server_name_provider: Callable[[], str],
         runtime_profile_provider: Callable[[], RuntimeBridgeProfileDict] | None = None,
         session_ttl_hours_provider: Callable[[], int] | None = None,
+        topology_provider: Callable[[], Awaitable[TopologyGraphDict | None]] | None = None,
     ) -> None:
         self._crypto_store = crypto_store
         self._log_ring = log_ring
@@ -272,10 +308,12 @@ class BridgeProxyServer:
         self._server_name_provider = server_name_provider
         self._runtime_profile_provider = runtime_profile_provider or _default_runtime_profile
         self._session_ttl_hours_provider = session_ttl_hours_provider or (lambda: DEFAULT_SESSION_TTL_HOURS)
+        self._topology_provider = topology_provider
 
         self._pair_begin_limiter = SlidingWindowRateLimiter(max_failures=10, window_seconds=60.0)
         self._verify_limiter = SlidingWindowRateLimiter(max_failures=3, window_seconds=300.0)
         self._active_ws: dict[str, set[_ActiveWsSession]] = {}
+        self._client_telemetry: dict[str, ClientTelemetryReportDict] = {}
 
         self._runner: web.AppRunner | None = None
         self._site: web.TCPSite | None = None
@@ -296,6 +334,31 @@ class BridgeProxyServer:
         if device_id is not None:
             return len(self._active_ws.get(device_id, set()))
         return sum(len(items) for items in self._active_ws.values())
+
+    def active_ws_counts_by_device(self) -> dict[str, int]:
+        return {dev_id: len(items) for dev_id, items in self._active_ws.items() if items}
+
+    def snapshot_client_telemetry(self, *, now: float | None = None) -> dict[str, ClientTelemetryReportDict]:
+        """返回仍在 TTL 有效期内的客户端遥测快照，并顺带清理过期条目。"""
+        current = time.time() if now is None else now
+        expired = [
+            dev_id
+            for dev_id, report in self._client_telemetry.items()
+            if (current - report["reported_at"]) > _CLIENT_TELEMETRY_TTL_SECONDS
+        ]
+        for dev_id in expired:
+            self._client_telemetry.pop(dev_id, None)
+        return dict(self._client_telemetry)
+
+    def clear_client_telemetry(self, device_ids: Iterable[str] | None = None) -> None:
+        """清除指定设备或全部设备的内存遥测缓存。"""
+        if device_ids is None:
+            self._client_telemetry.clear()
+            return
+        for item in device_ids:
+            cleaned = item.strip()
+            if cleaned:
+                self._client_telemetry.pop(cleaned, None)
 
     async def start(
         self,
@@ -318,6 +381,7 @@ class BridgeProxyServer:
         app.router.add_post("/_bridge/v1/pair/complete", self._handle_pair_complete)
         app.router.add_post("/_bridge/v1/pair/cancel", self._handle_pair_cancel)
         app.router.add_get("/_bridge/v1/profile", self._handle_runtime_profile)
+        app.router.add_post("/_bridge/v1/telemetry", self._handle_client_telemetry)
         app.router.add_route("*", "/{tail:.*}", self._handle_proxy)
 
         self._client_session = aiohttp.ClientSession(
@@ -356,6 +420,7 @@ class BridgeProxyServer:
         if self._client_session is not None:
             await self._client_session.close()
             self._client_session = None
+        self._client_telemetry.clear()
         self._listen_port = 0
 
     async def disconnect_devices(
@@ -371,6 +436,7 @@ class BridgeProxyServer:
             cleaned = raw_id.strip()
             if not cleaned:
                 continue
+            self._client_telemetry.pop(cleaned, None)
             sessions = self._active_ws.get(cleaned)
             if sessions:
                 targets.extend(list(sessions))
@@ -603,6 +669,85 @@ class BridgeProxyServer:
                 "tunnel_flags": profile["tunnel_flags"],
             }
         )
+
+    async def _handle_client_telemetry(self, request: web.Request) -> web.Response:
+        """接收已授权 MaiPanel 客户端上报的本机直连链路遥测，用于补齐后半段拓扑指标。"""
+        body_bytes = await request.read()
+        if len(body_bytes) > _CLIENT_TELEMETRY_MAX_BYTES:
+            return web.json_response(
+                {"error_code": "BRIDGE_TELEMETRY_TOO_LARGE", "message": "遥测上报载荷过大"},
+                status=413,
+            )
+
+        device_id = request.headers.get("X-MaiPanel-Device-Id", "").strip()
+        ok, err_code, err_msg = await self._crypto_store.verify_request(
+            device_id=device_id,
+            timestamp_str=request.headers.get("X-MaiPanel-Timestamp", ""),
+            nonce=request.headers.get("X-MaiPanel-Nonce", ""),
+            signature_b64url=request.headers.get("X-MaiPanel-Signature", ""),
+            method=request.method,
+            path_and_query=request.raw_path,
+            body_bytes=body_bytes,
+        )
+        if not ok:
+            self._log_ring.add("WARN", f"拦截未授权遥测上报请求：{err_code}")
+            return web.json_response(
+                {"error_code": err_code or "BRIDGE_SIGNATURE_INVALID", "message": err_msg or "访问被拒绝"},
+                status=403,
+            )
+
+        try:
+            raw_payload: object = json.loads(body_bytes.decode("utf-8"))
+            parsed = _ClientTelemetryReportPayload.model_validate(raw_payload)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValidationError):
+            return web.json_response(
+                {"error_code": "BRIDGE_TELEMETRY_INVALID", "message": "遥测上报载荷格式不合法"},
+                status=400,
+            )
+
+        links: list[ClientReportedLinkDict] = [
+            {
+                "remote_peer_id": link.remote_peer_id if link.remote_peer_id and link.remote_peer_id > 0 else None,
+                "remote_hostname": link.remote_hostname.strip(),
+                "remote_ipv4": link.remote_ipv4.strip(),
+                "is_public_server": bool(link.is_public_server),
+                "tunnel_protos": [p.strip().lower()[:16] for p in link.tunnel_protos if p.strip()],
+                "latency_ms": float(link.latency_ms) if link.latency_ms is not None else None,
+                "loss_rate": float(link.loss_rate) if link.loss_rate is not None else None,
+                "rx_bytes": int(link.rx_bytes),
+                "tx_bytes": int(link.tx_bytes),
+                "fec_active": bool(link.fec_active),
+            }
+            for link in parsed.direct_links
+        ]
+        self._client_telemetry[device_id] = {
+            "device_id": device_id,
+            "local_peer_id": parsed.local_peer_id if parsed.local_peer_id and parsed.local_peer_id > 0 else None,
+            "local_virtual_ipv4": parsed.local_virtual_ipv4.strip(),
+            "local_udp_nat_type": parsed.local_udp_nat_type.strip() or "Unknown",
+            "local_tcp_nat_type": parsed.local_tcp_nat_type.strip() or "Unknown",
+            "route_mode": parsed.route_mode,
+            "host_next_hop_peer_id": (
+                parsed.host_next_hop_peer_id
+                if parsed.host_next_hop_peer_id and parsed.host_next_hop_peer_id > 0
+                else None
+            ),
+            "direct_links": links,
+            "reported_at": time.time(),
+        }
+        topology_snapshot: TopologyGraphDict | None = None
+        if self._topology_provider is not None:
+            try:
+                topology_snapshot = await self._topology_provider()
+            except Exception as exc:
+                self._log_ring.add("WARN", f"采集返回给客户端的拓扑快照失败：{exc}")
+        response_payload: dict[str, object] = {
+            "ok": True,
+            "ttl_seconds": int(_CLIENT_TELEMETRY_TTL_SECONDS),
+        }
+        if topology_snapshot is not None:
+            response_payload["topology"] = topology_snapshot
+        return web.json_response(response_payload)
 
     async def _handle_proxy(self, request: web.Request) -> web.StreamResponse:
         is_ws = (

@@ -7,6 +7,7 @@ import pytest
 
 from plugin.core.config import BridgeSettings, TunnelFlags
 from plugin.core.logging import RedactedLogRing
+from plugin.core.schemas import ClientTelemetryReportDict, DeviceSummaryDict
 from plugin.storage import BridgeStateStore
 from plugin.tunnel import (
     EasyTierNodeDirectory,
@@ -323,3 +324,250 @@ def test_toml_flags_cli_telemetry_and_log_redaction() -> None:
     assert len(error_entries) == 1 and error_entries[0]["message"] == "fatal-error-1"
     assert [entry["message"] for entry in warn_entries] == ["warn-flood-2", "warn-flood-3", "warn-flood-4"]
     assert [entry["level"] for entry in all_entries] == ["INFO", "ERROR", "WARN", "WARN", "WARN"]
+
+
+def test_verbose_peer_peer_center_and_client_report_topology_aggregation() -> None:
+    def _u32_ip(a: int, b: int, c: int, d: int) -> int:
+        return (a << 24) | (b << 16) | (c << 8) | d
+
+    node_payload = {
+        "peer_id": 1001,
+        "ipv4_addr": "10.168.126.1/24",
+        "hostname": "maipanel-bridge-host",
+        "version": "2.7.1-abcd123",
+        "stun_info": {"udp_nat_type": 3, "tcp_nat_type": 5},
+    }
+    verbose_peer_payload = [
+        {
+            "route": {
+                "peer_id": 2001,
+                "ipv4_addr": None,
+                "next_hop_peer_id": 2001,
+                "cost": 1,
+                "path_latency": 12,
+                "hostname": "PublicServer_sh-relay",
+                "version": "2.7.1",
+                "feature_flag": {"is_public_server": True, "avoid_relay_data": False},
+                "stun_info": {"udp_nat_type": 1, "tcp_nat_type": 1},
+            },
+            "peer": {
+                "peer_id": 2001,
+                "conns": [
+                    {
+                        "conn_id": "conn-relay-1",
+                        "tunnel": {
+                            "tunnel_type": "tcp",
+                            "local_addr": {"url": "tcp://0.0.0.0:45001"},
+                            "remote_addr": {"url": "tcp://relay.example.invalid:11010"},
+                        },
+                        "stats": {
+                            "rx_bytes": 10240,
+                            "tx_bytes": 20480,
+                            "rx_packets": 100,
+                            "tx_packets": 120,
+                            "latency_us": 12500,
+                        },
+                        "loss_rate": 0.005,
+                        "is_client": True,
+                        "is_closed": False,
+                        "fec": {
+                            "active": True,
+                            "tx_sources": 50,
+                            "tx_repairs": 5,
+                            "rx_sources": 48,
+                            "rx_repairs": 4,
+                            "recovered": 2,
+                        },
+                    }
+                ],
+            },
+        },
+        {
+            "route": {
+                "peer_id": 3001,
+                "ipv4_addr": {"address": {"addr": _u32_ip(10, 168, 126, 2)}, "network_length": 24},
+                "next_hop_peer_id": 3001,
+                "cost": 1,
+                "path_latency": 19,
+                "hostname": "mp-device-p2p",
+                "version": "2.7.1",
+                "feature_flag": {"is_public_server": False, "avoid_relay_data": False},
+                "stun_info": {"udp_nat_type": 3, "tcp_nat_type": 3},
+            },
+            "peer": {
+                "peer_id": 3001,
+                "conns": [
+                    {
+                        "conn_id": "conn-p2p-1",
+                        "tunnel": {"tunnel_type": "udp", "remote_addr": {"url": "udp://203.0.113.10:51234"}},
+                        "stats": {"rx_bytes": 4096, "tx_bytes": 8192, "latency_us": 18400},
+                        "loss_rate": 0.0,
+                        "is_closed": False,
+                    }
+                ],
+            },
+        },
+        {
+            "route": {
+                "peer_id": 3002,
+                "ipv4_addr": {"address": {"addr": _u32_ip(10, 168, 126, 3)}, "network_length": 24},
+                "next_hop_peer_id": 2001,
+                "cost": 2,
+                "path_latency": 41,
+                "next_hop_peer_id_latency_first": 2001,
+                "cost_latency_first": 2,
+                "path_latency_latency_first": 39,
+                "hostname": "mp-device-relay",
+                "version": "2.7.1",
+                "feature_flag": {"is_public_server": False, "avoid_relay_data": False},
+                "stun_info": {"udp_nat_type": 6, "tcp_nat_type": 6},
+            },
+            "peer": None,
+        },
+    ]
+    peer_center_payload = [
+        {
+            "node_id": "1001",
+            "hostname": "maipanel-bridge-host",
+            "ipv4": "10.168.126.1/24",
+            "direct_peers": [
+                {"node_id": "2001", "hostname": "PublicServer_sh-relay", "ipv4": "", "latency_ms": 13},
+                {"node_id": "3001", "hostname": "mp-device-p2p", "ipv4": "10.168.126.2/24", "latency_ms": 19},
+            ],
+        },
+        {
+            "node_id": "2001",
+            "hostname": "PublicServer_sh-relay",
+            "ipv4": "",
+            "direct_peers": [
+                {"node_id": "1001", "hostname": "maipanel-bridge-host", "ipv4": "10.168.126.1/24", "latency_ms": 13},
+                {"node_id": "3002", "hostname": "mp-device-relay", "ipv4": "10.168.126.3/24", "latency_ms": 27},
+                {"node_id": "9999", "hostname": "", "ipv4": "", "latency_ms": 55},
+            ],
+        },
+        {
+            "node_id": "9999",
+            "hostname": "",
+            "ipv4": "",
+            "direct_peers": [
+                {"node_id": "2001", "hostname": "PublicServer_sh-relay", "ipv4": "", "latency_ms": 55},
+            ],
+        },
+    ]
+    connector_payload = [
+        {"url": {"url": "tcp://relay.example.invalid:11010"}, "status": 0},
+        {"url": {"url": "wss://backup.example.invalid"}, "status": 2},
+    ]
+    devices: list[DeviceSummaryDict] = [
+        {
+            "device_id": "mp-device-p2p",
+            "device_name": "主力手机",
+            "public_key_short": "aaaa",
+            "created_at": 100.0,
+            "last_seen_at": 110.0,
+            "revoked": False,
+            "session_version": 1,
+        },
+        {
+            "device_id": "mp-device-relay",
+            "device_name": "备用平板",
+            "public_key_short": "bbbb",
+            "created_at": 101.0,
+            "last_seen_at": 111.0,
+            "revoked": False,
+            "session_version": 1,
+        },
+    ]
+    client_reports: dict[str, ClientTelemetryReportDict] = {
+        "mp-device-relay": {
+            "device_id": "mp-device-relay",
+            "local_peer_id": 3002,
+            "local_virtual_ipv4": "10.168.126.3",
+            "local_udp_nat_type": "Symmetric",
+            "local_tcp_nat_type": "Symmetric",
+            "route_mode": "relay",
+            "host_next_hop_peer_id": 2001,
+            "direct_links": [
+                {
+                    "remote_peer_id": 2001,
+                    "remote_hostname": "PublicServer_sh-relay",
+                    "remote_ipv4": "",
+                    "is_public_server": True,
+                    "tunnel_protos": ["wss"],
+                    "latency_ms": 26.5,
+                    "loss_rate": 0.012,
+                    "rx_bytes": 5000,
+                    "tx_bytes": 6000,
+                    "fec_active": True,
+                }
+            ],
+            "reported_at": 120.0,
+        }
+    }
+
+    telemetry = parse_cli_telemetry(
+        node_payload=node_payload,
+        peer_payload=verbose_peer_payload,
+        connector_payload=connector_payload,
+        peer_center_payload=peer_center_payload,
+        uptime_seconds=320.0,
+        rpc_port=15888,
+        cli_available=True,
+        devices=devices,
+        active_ws_counts={"mp-device-relay": 2},
+        client_reports=client_reports,
+    )
+
+    assert telemetry["summary"]["connected_clients"] == 2
+    assert telemetry["summary"]["p2p_clients"] == 1
+    assert telemetry["summary"]["relay_clients"] == 1
+
+    topo = telemetry["topology"]
+    assert topo["available"] is True
+    assert topo["host_node_id"] == "peer:1001"
+    assert topo["client_report_count"] == 1
+
+    nodes_by_id = {n["id"]: n for n in topo["nodes"]}
+    assert nodes_by_id["peer:3001"]["label"] == "主力手机"
+    assert nodes_by_id["peer:3002"]["label"] == "备用平板"
+    assert nodes_by_id["peer:3002"]["active_ws_count"] == 2
+    assert nodes_by_id["peer:2001"]["label"] == "sh-relay"
+    assert "connector:wss://backup.example.invalid" in nodes_by_id
+    assert nodes_by_id["connector:wss://backup.example.invalid"]["status"] == "connecting"
+    # PeerCenter 中残留的已离线节点 9999 不得重新出现在拓扑图中
+    assert "peer:9999" not in nodes_by_id
+
+    edges_by_id = {e["id"]: e for e in topo["edges"]}
+    assert all("9999" not in eid for eid in edges_by_id)
+    # 宿主机直连中转节点，携带完整物理连接、双向延迟与 FEC 明细
+    host_relay = edges_by_id["peer:1001--peer:2001"]
+    assert host_relay["metrics_source"] == "host_direct"
+    assert host_relay["is_active_path"] is True
+    assert host_relay["latency_ms"] == 12.5
+    assert host_relay["forward_latency_ms"] == 12.5
+    assert host_relay["reverse_latency_ms"] == 13.0
+    assert host_relay["fec_active"] is True
+    assert host_relay["loss_rate"] == 0.005
+    assert host_relay["conns"][0]["fec_recovered"] == 2
+
+    # 后半段 中转节点 <-> 备用平板 由客户端上报补齐丢包、协议、FEC 与流量
+    relay_client = edges_by_id["peer:2001--peer:3002"]
+    assert relay_client["metrics_source"] == "client_report"
+    assert relay_client["is_active_path"] is True
+    assert relay_client["latency_ms"] == 26.5
+    assert relay_client["loss_rate"] == 0.012
+    assert relay_client["protocols"] == ["wss"]
+    assert relay_client["fec_active"] is True
+    assert relay_client["rx_bytes"] == 5000
+
+    # P2P 直连手机
+    p2p_edge = edges_by_id["peer:1001--peer:3001"]
+    assert p2p_edge["kind"] == "p2p_direct"
+    assert p2p_edge["is_active_path"] is True
+    assert p2p_edge["latency_ms"] == 18.4
+
+    # 路由跳链核对
+    routes_by_target = {r["target_node_id"]: r for r in topo["routes"]}
+    assert routes_by_target["peer:3001"]["hop_node_ids"] == ["peer:1001", "peer:3001"]
+    assert routes_by_target["peer:3002"]["hop_node_ids"] == ["peer:1001", "peer:2001", "peer:3002"]
+    assert routes_by_target["peer:3002"]["latency_first_ms"] == 39.0
