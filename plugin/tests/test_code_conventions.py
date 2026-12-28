@@ -108,3 +108,44 @@ def test_built_webui_fragment_matches_maibot_csp() -> None:
     assert "<body" not in lowered
     assert "<link " not in lowered
     assert "<script src=" not in lowered
+
+
+def test_root_third_party_notices_covers_bundled_assets_and_easytier() -> None:
+    from plugin.tunnel.binary_manager import EASYTIER_VERSION
+
+    notices_path = REPO_ROOT / "THIRD_PARTY_NOTICES.md"
+    assert notices_path.is_file()
+    notices = notices_path.read_text(encoding="utf-8")
+
+    assert "麦麦形象" in notices
+    assert "https://github.com/Mai-with-u/MaiBot" in notices
+    assert "EasyTier" in notices
+    assert EASYTIER_VERSION in notices
+    assert "GNU LESSER GENERAL PUBLIC LICENSE" in notices
+
+    package_json = json.loads((REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+    for dep_name in package_json["dependencies"]:
+        assert dep_name in notices, f"THIRD_PARTY_NOTICES.md 缺少打包前端依赖：{dep_name}"
+    assert "tailwindcss" in notices
+
+    node_modules = REPO_ROOT / "frontend" / "node_modules"
+    if node_modules.is_dir():
+        bundled_packages = (
+            "react",
+            "react-dom",
+            "scheduler",
+            "motion",
+            "framer-motion",
+            "motion-dom",
+            "motion-utils",
+            "tslib",
+            "lucide-react",
+            "tailwindcss",
+        )
+        normalized_notices = notices.replace("\r\n", "\n")
+        for pkg in bundled_packages:
+            pkg_dir = node_modules / pkg
+            license_files = sorted(p for p in pkg_dir.iterdir() if p.is_file() and "license" in p.name.lower())
+            assert license_files, f"未找到 {pkg} 的上游许可文件"
+            upstream_text = license_files[0].read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+            assert upstream_text in normalized_notices, f"THIRD_PARTY_NOTICES.md 中 {pkg} 许可正文与上游原文不一致"
