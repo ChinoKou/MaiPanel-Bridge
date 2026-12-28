@@ -180,6 +180,6 @@
 
 <p><a href="docs/architecture.md">架构与安全</a> &nbsp;&middot;&nbsp; <a href="docs/development.md">开发指南</a> &nbsp;&middot;&nbsp; <a href="https://github.com/ChinoKou/MaiPanel">MaiPanel 客户端</a> &nbsp;&middot;&nbsp; <a href="https://github.com/EasyTier/EasyTier">EasyTier</a> &nbsp;&middot;&nbsp; <a href="https://github.com/ChinoKou/MaiPanel-Bridge/issues">问题反馈</a></p>
 
-<p><sub>基于 <a href="LICENSE">GPL-3.0</a> 协议开源</sub></p>
+<p><sub>基于 <a href="LICENSE">GPL-3.0</a> 协议开源 &nbsp;&middot;&nbsp; <a href="THIRD_PARTY_NOTICES.md">第三方开源协议与素材声明</a></sub></p>
 
 </div>
