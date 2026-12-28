@@ -119,6 +119,7 @@ async def test_node_directory_seeds_db_and_replaces_on_live_sync(tmp_path: Path)
         initial = directory.get_cached_nodes()
         assert initial["source"] == "seed"
         assert initial["total"] >= 5
+        assert all(node["is_online"] is True for node in initial["nodes"])
         assert all(node["uptime_24h"] is None and node["uptime_30d"] is None for node in initial["nodes"])
 
         ok = await directory.run_poll_cycle()

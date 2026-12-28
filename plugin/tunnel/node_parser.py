@@ -161,27 +161,27 @@ def sort_nodes(nodes: list[PublicNodeItem]) -> list[PublicNodeItem]:
 
 
 def build_seed_nodes() -> list[PublicNodeItem]:
-    """数据库初始化时写入的最新内建国内节点列表；缺失的监测数据均保持为空。"""
-    seeds: tuple[tuple[int, str, str, bool, bool], ...] = (
-        (4, "tcp://225284.xyz:11010", "刚刚：上海电信 / 可中转", True, True),
-        (2, "tcp://easytier.weiai.org.cn:11010", "唯爱-厦门-电信-20m 个人主页：http://onlylove.ltd", True, True),
-        (1, "tcp://us01.225284.xyz:11010", "刚刚：云南电信 / 禁中转", False, True),
-        (3, "https://et-public.lctn.top", "凉城听暖の节点：云南联通 / 限速5mbps/IP中转", True, True),
-        (5, "txt://net.qicwken.top", "Qicwkenの家里云：江西电信移动 / 限速中转", True, True),
-        (8, "wss://et-pub.lctn.top", "凉城听暖の节点：EO+ESA / 禁中转", False, True),
-        (7, "tcp://et.sumnight.top:11010", "不懂技术的夏夜：上海BGP / 可中转/限速500kb", True, True),
-        (6, "wss://bja-etpbc.teleseon.cn", "SuichTEL：北京UCLOUD / 阿里云ESA全球可用区 / 禁中转", False, True),
-        (15, "tcp://et-cn-02.kivotos.online:11010", "电獭：杭州阿里云 / 限速中转", True, True),
-        (13, "tcp://net.vpspersonxu.xyz:11010", "Ustinian：杭州阿里云 / 禁中转", False, True),
-        (12, "wss://et.w0m.top", "百忧解不加氟西汀：杭州阿里云 / 阿里云ESA全球可用区 / 禁中转", False, True),
-        (11, "wss://et.chinokou.cn", "ChinoKou：Edgeone全球可用区 / 限速中转", True, True),
-        (10, "tcp://183.230.36.171:11010", "Just the Two of Us：重庆移动跨网专线 / 可中转", True, True),
-        (9, "tcp://et1.fuis.top:11010", "饭小米：上海火山云 / 可中转", True, True),
-        (24, "wss://eo.w0m.top", "百忧解不加氟西汀：枣庄联通云 / edgeone全球可用区 / 限速中转", True, True),
-        (14, "tcp://et.basd1.de:11010", "宇智波.希：襄阳电信 / 可中转", True, True),
+    """数据库初始化时写入的内建国内节点列表；全部默认标记在线，缺失的监测数据均保持为空。"""
+    seeds: tuple[tuple[int, str, str, bool], ...] = (
+        (4, "tcp://225284.xyz:11010", "刚刚：上海电信 / 可中转", True),
+        (2, "tcp://easytier.weiai.org.cn:11010", "唯爱-厦门-电信-20m 个人主页：http://onlylove.ltd", True),
+        (1, "tcp://us01.225284.xyz:11010", "刚刚：云南电信 / 禁中转", True),
+        (3, "https://et-public.lctn.top", "凉城听暖の节点：云南联通 / 限速5mbps/IP中转", True),
+        (5, "txt://net.qicwken.top", "Qicwkenの家里云：江西电信移动 / 限速中转", True),
+        (8, "wss://et-pub.lctn.top", "凉城听暖の节点：EO+ESA / 禁中转", False),
+        (7, "tcp://et.sumnight.top:11010", "不懂技术的夏夜：上海BGP / 可中转/限速500kb", True),
+        (6, "wss://bja-etpbc.teleseon.cn", "SuichTEL：北京UCLOUD / 阿里云ESA全球可用区 / 禁中转", False),
+        (15, "tcp://et-cn-02.kivotos.online:11010", "电獭：杭州阿里云 / 限速中转", True),
+        (14, "tcp://et.basd1.de:11010", "宇智波.希：襄阳电信 / 可中转", True),
+        (12, "wss://et.w0m.top", "百忧解不加氟西汀：杭州阿里云 / 阿里云ESA全球可用区 / 禁中转", False),
+        (11, "https://et.chinokou.cn", "ChinoKou：上海腾讯云 / 限速中转", True),
+        (10, "tcp://183.230.36.171:11010", "Just the Two of Us：重庆移动跨网专线 / 可中转", True),
+        (9, "tcp://et1.fuis.top:11010", "饭小米：上海火山云 / 可中转", True),
+        (24, "wss://eo.w0m.top", "百忧解不加氟西汀：枣庄联通云 / edgeone全球可用区 / 限速中转", True),
+        (13, "tcp://net.vpspersonxu.xyz:11010", "Ustinian：杭州阿里云 / 禁中转", False),
     )
     items: list[PublicNodeItem] = []
-    for idx, (node_id, raw_addr, desc, allow_relay, is_online) in enumerate(seeds):
+    for idx, (node_id, raw_addr, desc, allow_relay) in enumerate(seeds):
         normalized = normalize_peer_uri(raw_addr)
         items.append(
             PublicNodeItem(
@@ -191,7 +191,7 @@ def build_seed_nodes() -> list[PublicNodeItem]:
                 version="",
                 description=desc,
                 allow_relay=allow_relay,
-                is_online=is_online,
+                is_online=True,
                 load_available=False,
                 current_connections=0,
                 max_connections=0,
