@@ -174,7 +174,7 @@ def build_seed_nodes() -> list[PublicNodeItem]:
         (15, "tcp://et-cn-02.kivotos.online:11010", "电獭：杭州阿里云 / 限速中转", True),
         (14, "tcp://et.basd1.de:11010", "宇智波.希：襄阳电信 / 可中转", True),
         (12, "wss://et.w0m.top", "百忧解不加氟西汀：杭州阿里云 / 阿里云ESA全球可用区 / 禁中转", False),
-        (11, "https://et.chinokou.cn", "ChinoKou：上海腾讯云 / 限速中转", True),
+        (11, "https://easytier.chinokou.cn", "ChinoKou：上海腾讯云 / 限速中转", True),
         (10, "tcp://183.230.36.171:11010", "Just the Two of Us：重庆移动跨网专线 / 可中转", True),
         (9, "tcp://et1.fuis.top:11010", "饭小米：上海火山云 / 可中转", True),
         (24, "wss://eo.w0m.top", "百忧解不加氟西汀：枣庄联通云 / edgeone全球可用区 / 限速中转", True),
